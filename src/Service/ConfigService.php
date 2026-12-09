@@ -29,6 +29,7 @@ use Younitedpay;
 use YounitedpayAddon\API\YounitedClient;
 use YounitedpayAddon\Logger\ApiLogger;
 use YounitedpayAddon\Repository\ConfigRepository;
+use YounitedpayAddon\Utils\CacheYounited;
 use YounitedpayClasslib\Extensions\ProcessLogger\ProcessLoggerHandler;
 use YounitedpayClasslib\Utils\Translate\TranslateTrait;
 use YounitedPaySDK\Model\NewAPI\Request\GetOffers;
@@ -57,6 +58,12 @@ class ConfigService
 
     const DEF_MATURITIES = [10, 12, 24];
 
+    /** Lifetime of a TLS self-test token, in seconds */
+    const TLS_PROBE_TOKEN_TTL = 60;
+
+    /** Cache key prefix of the TLS self-test tokens */
+    const TLS_PROBE_CACHE_PREFIX = 'tls_probe_';
+
     public function __construct(
         ProcessLoggerHandler $logger,
         ConfigRepository $configRepository,
@@ -78,9 +85,13 @@ class ConfigService
             'error_message' => '',
         ];
 
-        $tls_server = $this->context->link->getModuleLink($this->module->name, 'testcurltls');
+        // The probe only answers to a one-time token created here (SEC-04)
+        $token = self::createTlsProbeToken();
+        $tls_server = $this->context->link->getModuleLink($this->module->name, 'testcurltls', ['token' => $token]);
         $response = $this->callCURL($tls_server);
         $curl = $this->curl;
+        // Already consumed when the probe answered; removed here when the call failed
+        (new CacheYounited())->remove(self::getTlsProbeCacheKey($token));
 
         if (trim($response) != 'ok') {
             $return['status'] = false;
@@ -106,6 +117,79 @@ class ConfigService
         }
 
         return $return;
+    }
+
+    /**
+     * One-time token of the TLS self-test: the testcurltls probe answers "ok" only with it, so that the public
+     * endpoint reveals nothing to other callers (SEC-04)
+     *
+     * @return string 32 hexadecimal characters
+     */
+    public static function createTlsProbeToken()
+    {
+        self::removeExpiredTlsProbeTokens();
+
+        $bytes = function_exists('random_bytes') === true ? random_bytes(16) : openssl_random_pseudo_bytes(16);
+        $token = bin2hex($bytes);
+
+        $cache = new CacheYounited();
+        $cache->setExpiry(self::TLS_PROBE_TOKEN_TTL);
+        $cache->set(self::getTlsProbeCacheKey($token), hash('sha256', $token));
+
+        return $token;
+    }
+
+    /**
+     * Check a token of the TLS self-test and invalidate it: valid once, during TLS_PROBE_TOKEN_TTL seconds
+     *
+     * @param mixed $token Token of the request
+     *
+     * @return bool
+     */
+    public static function consumeTlsProbeToken($token)
+    {
+        if (is_string($token) === false || preg_match('/^[0-9a-f]{32}$/D', $token) !== 1) {
+            return false;
+        }
+
+        $cache = new CacheYounited();
+        $key = self::getTlsProbeCacheKey($token);
+        if ($cache->exist($key) === false) {
+            return false;
+        }
+
+        $isExpired = $cache->isExpired($key);
+        $data = $cache->get($key);
+        $cache->remove($key);
+
+        return $isExpired === false
+            && isset($data['content'])
+            && is_string($data['content'])
+            && hash_equals($data['content'], hash('sha256', $token));
+    }
+
+    /**
+     * @param string $token Hexadecimal token (checked by the caller)
+     *
+     * @return string
+     */
+    protected static function getTlsProbeCacheKey($token)
+    {
+        return self::TLS_PROBE_CACHE_PREFIX . hash('sha256', (string) $token);
+    }
+
+    /**
+     * Tokens of TLS tests that did not reach the probe
+     */
+    protected static function removeExpiredTlsProbeTokens()
+    {
+        $cache = new CacheYounited();
+        foreach (glob($cache->getDirectory() . self::TLS_PROBE_CACHE_PREFIX . '*' . $cache->getExtension()) ?: [] as $file) {
+            $key = basename($file, $cache->getExtension());
+            if ($cache->isExpired($key) === true) {
+                $cache->remove($key);
+            }
+        }
     }
 
     /**
@@ -181,7 +265,7 @@ class ConfigService
                     if (in_array($maturity, $maturityList) === false) {
                         $maturityList[] = $maturity;
                     }
-                    $type = $oneOffer->getType() ?? 'Loan';
+                    $type = $oneOffer->getType() !== null ? $oneOffer->getType() : 'Loan';
                     if ($type === 'SplitPayment') {
                         $paymentsAvailables['splitPayment'] = true;
                     } else {
@@ -423,16 +507,25 @@ class ConfigService
         return $response['response'];
     }
 
+    /**
+     * Ask Younited to call the test mode of this shop's notification endpoint.
+     * The URL is built here, never taken from the request: Younited calls it and returns the answer (SSRF, SEC-27).
+     */
     public function testWebhook()
     {
-        $country = \Tools::getValue('country');
+        $country = strtoupper((string) \Tools::getValue('country'));
+        $notificationUrl = $this->getTestWebhookUrl($country);
+        if ($notificationUrl === false) {
+            return false;
+        }
+
         $client = new YounitedClient($this->context->shop->id, $this->context->language->id, [], $country);
 
         if ($client->isCrendentialsSet() === false || $client->shopCode === '') {
             return false;
         }
 
-        $model = (new WebHookIntegration())->setWebhookUrl(\Tools::getValue('testWebHookURL'));
+        $model = (new WebHookIntegration())->setWebhookUrl($notificationUrl);
 
         $response = $client->sendRequest($model, new WebHooksIntegrationRequest());
         $responseWebHook = $response;
@@ -446,6 +539,27 @@ class ConfigService
         }
 
         return json_encode($responseWebHook);
+    }
+
+    /**
+     * URL sent to Younited for the test notification: always the shop's own notification link, never a URL from
+     * the request (SSRF, SEC-27)
+     *
+     * @param mixed $country
+     *
+     * @return string|false false when the country is not one of Younitedpay::AVAILABLE_COUNTRIES
+     */
+    public function getTestWebhookUrl($country)
+    {
+        $country = is_string($country) === true ? strtoupper($country) : '';
+        if (in_array($country, Younitedpay::AVAILABLE_COUNTRIES, true) === false) {
+            return false;
+        }
+
+        return $this->context->link->getModuleLink($this->module->name, 'notification', [
+            'id_cart' => 'test_webhook',
+            'country_code' => strtolower($country),
+        ]);
     }
 
     private function sortOffers($validOffers)

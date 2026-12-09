@@ -101,7 +101,7 @@ class HookPayment extends AbstractHook
 
         $this->cartPrice = $cart->getOrderTotal();
 
-        $templateCredit = $productservice->getBestPrice($this->cartPrice, 'payment', $langId);
+        $templateCredit = $productservice->getBestPrice($this->cartPrice, ProductService::CHECKOUT_HOOK, $langId);
 
         $totalOffers = $templateCredit['offers'];
         $selectedOffer = isset($templateCredit['selectedOffer']) ? (int) $templateCredit['selectedOffer'] : 0;
@@ -139,10 +139,7 @@ class HookPayment extends AbstractHook
         $creditLink = $context->link->getModuleLink(
             $this->module->name,
             'payment',
-            [
-                'amount' => $this->cartPrice,
-                'maturity' => $totalOffers[$selectedOffer]['maturity'],
-            ],
+            self::getPaymentLinkParameters($totalOffers[$selectedOffer]),
             true
         );
 
@@ -152,9 +149,7 @@ class HookPayment extends AbstractHook
             'credit_link' => $context->link->getModuleLink(
                 $this->module->name,
                 'payment',
-                [
-                    'amount' => $this->cartPrice,
-                ],
+                [],
                 true
             ),
         ]);
@@ -172,6 +167,28 @@ class HookPayment extends AbstractHook
         }
 
         return [$paymentOption];
+    }
+
+    /**
+     * Parameters of the payment link for an offer: they identify it completely (maturity, type, down payment), so
+     * that the payment works without front.js, e.g. with a third-party checkout module (SEC-37). front.js only
+     * replaces them when the customer picks another offer; the payment controller checks them against the offers.
+     *
+     * @param array $offer Offer as returned by ProductService (getBestPrice)
+     *
+     * @return array
+     */
+    public static function getPaymentLinkParameters(array $offer)
+    {
+        $parameters = [
+            'maturity' => (int) $offer['maturity'],
+            'type' => (string) $offer['type'],
+        ];
+        if ((float) $offer['down_payment_amount'] > 0) {
+            $parameters['down_payment'] = 1;
+        }
+
+        return $parameters;
     }
 
     protected function paymentReturnTemplate()

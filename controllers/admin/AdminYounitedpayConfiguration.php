@@ -276,14 +276,6 @@ class AdminYounitedpayConfigurationController extends ModuleAdminController
                 'younitedpay_imgfile' => $this->getImgNotSelected(),
             ];
         } else {
-            $urlWebhook = Context::getContext()->link->getModuleLink(
-                $this->module->name,
-                'webhook',
-                [
-                    'secure_key' => $this->module->secure_key,
-                ]
-            );
-
             $specsVariables = $this->configService->checkSpecifications($this->isProductionMode);
             $this->maturitylist = $specsVariables['maturityList'];
             $this->shopCodeList = $specsVariables['shopCodeList'];
@@ -346,17 +338,11 @@ class AdminYounitedpayConfigurationController extends ModuleAdminController
                 'configuration' => $configurationVariables,
                 'connected' => $specsVariables['connected'],
                 'config_check' => $specsVariables['specs'],
-                'webhook_url_text' => $urlWebhook,
-                'webhook_url' => $urlWebhook,
                 'shop_img_url' => __PS_BASE_URI__ . 'modules/' . $this->module->name . '/views/img/',
                 'no_keys_text' => $nokeysText,
                 'no_shop_text' => $nokeysTextShopCode,
                 'bad_config_text' => $badConfig,
             ];
-
-            if ($tplVars['configuration']['use_new_api'] === false) {
-                $this->errors[] = 'Warning ! Using API v1 for creating contracts !';
-            }
 
             $alertHere = empty($this->confirmations) && empty($this->errors);
 
@@ -479,15 +465,12 @@ class AdminYounitedpayConfigurationController extends ModuleAdminController
         $isSubmitted = false;
         $isCacheFlushNeeded = true;
 
-        if (Tools::isSubmit('switchAPI') !== false) {
-            $isUseAPIv2 = (bool) Configuration::get(Younitedpay::USE_NEW_API, null, null, null, true);
-            Configuration::updateGlobalValue(Younitedpay::USE_NEW_API, (int) !$isUseAPIv2);
-        }
-
         if (Tools::isSubmit('account_submit')) {
             $this->postAccountSubmit($idShop);
             $isSubmitted = true;
             $isCacheFlushNeeded = false;
+            // Offers depend on the credentials and the shop code: drop the cached offers only (SEC-06)
+            (new CacheYounited())->cleanCacheDirectory('^offers_');
         } elseif (Tools::isSubmit('flush_cache_submmit')) {
             $isSubmitted = true;
         } elseif (Tools::isSubmit('states_submit')) {
@@ -599,17 +582,18 @@ class AdminYounitedpayConfigurationController extends ModuleAdminController
             $availableCountryCode = strtolower($availableCountry);
 
             $clientID = Tools::getValue('client_id_' . $availableCountryCode);
-            $clientSecret = Tools::getValue('client_secret_' . $availableCountryCode);
             $shopCode = Tools::getValue('shop_code_' . $availableCountryCode);
-            $webHookSecret = Tools::getValue('webhook_secret_' . $availableCountryCode);
             $clientIDProd = Tools::getValue('client_id_production_' . $availableCountryCode);
-            $clientSecretProd = Tools::getValue('client_secret_production_' . $availableCountryCode);
             $shopCodeProd = Tools::getValue('shop_code_production_' . $availableCountryCode);
-            $webHookSecretProd = Tools::getValue('webhook_secret_production_' . $availableCountryCode);
             $isProduction = Tools::getValue('production_mode_' . $availableCountryCode);
 
+            // Secrets are write-only: a blank field keeps the stored value (SEC-22)
+            $this->saveSecretIfSubmitted(Younitedpay::CLIENT_SECRET . '_' . $availableCountry, 'client_secret_' . $availableCountryCode, $idShop);
+            $this->saveSecretIfSubmitted(Younitedpay::CLIENT_SECRET_PRODUCTION . '_' . $availableCountry, 'client_secret_production_' . $availableCountryCode, $idShop);
+            $this->saveSecretIfSubmitted(Younitedpay::WEBHOOK_SECRET . '_' . $availableCountry, 'webhook_secret_' . $availableCountryCode, $idShop, true);
+            $this->saveSecretIfSubmitted(Younitedpay::WEBHOOK_SECRET_PRODUCTION . '_' . $availableCountry, 'webhook_secret_production_' . $availableCountryCode, $idShop, true);
+
             Configuration::updateValue(Younitedpay::CLIENT_ID . '_' . $availableCountry, $clientID, false, null, $idShop);
-            Configuration::updateValue(Younitedpay::CLIENT_SECRET . '_' . $availableCountry, $clientSecret, false, null, $idShop);
 
             if ($shopCode !== false && $this->verifyShopCode($shopCode, $availableCountryCode) !== false) {
                 Configuration::updateValue(Younitedpay::SHOP_CODE . '_' . $availableCountry, $shopCode, false, null, $idShop);
@@ -617,10 +601,7 @@ class AdminYounitedpayConfigurationController extends ModuleAdminController
             if ($shopCodeProd !== false && $this->verifyShopCode($shopCodeProd, $availableCountryCode) !== false) {
                 Configuration::updateValue(Younitedpay::SHOP_CODE_PRODUCTION . '_' . $availableCountry, $shopCodeProd, false, null, $idShop);
             }
-            Configuration::updateValue(Younitedpay::WEBHOOK_SECRET . '_' . $availableCountry, $webHookSecret, false, null, $idShop);
             Configuration::updateValue(Younitedpay::CLIENT_ID_PRODUCTION . '_' . $availableCountry, $clientIDProd, false, null, $idShop);
-            Configuration::updateValue(Younitedpay::CLIENT_SECRET_PRODUCTION . '_' . $availableCountry, $clientSecretProd, false, null, $idShop);
-            Configuration::updateValue(Younitedpay::WEBHOOK_SECRET_PRODUCTION . '_' . $availableCountry, $webHookSecretProd, false, null, $idShop);
             Configuration::updateValue(Younitedpay::PRODUCTION_MODE . '_' . $availableCountry, $isProduction, false, null, $idShop);
         }
 
@@ -635,6 +616,50 @@ class AdminYounitedpayConfigurationController extends ModuleAdminController
         Configuration::updateValue(Younitedpay::IP_WHITELIST_CONTENT, $ipWhiteList, false, null, $idShop);
         Configuration::updateValue(Younitedpay::IP_WHITELIST_ENABLED, $isWhiteListOn, false, null, $idShop);
         Configuration::updateValue(Younitedpay::WEBHOOK_ORDERS, $webHookOrders, false, null, $idShop);
+    }
+
+    /**
+     * Save a secret only when a new value is typed: the form never shows the stored value, so a blank field
+     * means "keep it". A webhook secret equal to a publicly known value is emptied (SEC-23).
+     *
+     * @param string $configKey
+     * @param string $fieldName
+     * @param int $idShop
+     * @param bool $isWebhookSecret
+     */
+    protected function saveSecretIfSubmitted($configKey, $fieldName, $idShop, $isWebhookSecret = false)
+    {
+        $submitted = Tools::getValue($fieldName);
+        if ($submitted === false || trim((string) $submitted) === '') {
+            return;
+        }
+
+        if ($isWebhookSecret === true && in_array($submitted, Younitedpay::KNOWN_WEBHOOK_SECRETS, true) === true) {
+            $this->errors[] = $this->module->l(
+                'This webhook secret is not valid: copy the webhook secret of your Younited Pay account.',
+                'AdminYounitedpayConfiguration'
+            ) . ' (' . $fieldName . ')';
+            Configuration::updateValue($configKey, '', false, null, $idShop);
+
+            return;
+        }
+
+        Configuration::updateValue($configKey, trim((string) $submitted), false, null, $idShop);
+    }
+
+    /**
+     * @param array $secrets Secrets by country
+     *
+     * @return array Whether each secret is configured, by country
+     */
+    protected function getSecretsState($secrets)
+    {
+        $state = [];
+        foreach ((array) $secrets as $isoCode => $secret) {
+            $state[$isoCode] = is_string($secret) && $secret !== '';
+        }
+
+        return $state;
     }
 
     protected function postStateSubmit($idShop)
@@ -740,19 +765,19 @@ class AdminYounitedpayConfigurationController extends ModuleAdminController
 
         return [
             'url_form_config' => $urlFormConfig,
-            'use_new_api' => (bool) Configuration::get(Younitedpay::USE_NEW_API, null, null, null, true),
             'default_country_code' => $this->defaultCountryCode,
             'country_code' => $this->countryCode,
             'production_mode' => $this->isProductionMode,
             'client_id' => $this->clientID,
-            'client_secret' => $this->clientSecret,
+            // Secrets are write-only: only whether they are configured is sent to the template (SEC-22)
+            'client_secret_set' => $this->getSecretsState($this->clientSecret),
             'shop_code' => $this->shopCode,
-            'webhook_secret' => $this->webHookSecret,
+            'webhook_secret_set' => $this->getSecretsState($this->webHookSecret),
             'client_id_production' => $this->clientIDProduction,
-            'client_secret_production' => $this->clientSecretProduction,
+            'client_secret_production_set' => $this->getSecretsState($this->clientSecretProduction),
             'shop_code_production' => $this->shopCodeProduction,
             'shop_codes_list' => $this->shopCodeList,
-            'webhook_secret_production' => $this->webHookSecretProduction,
+            'webhook_secret_production_set' => $this->getSecretsState($this->webHookSecretProduction),
             'whitelist_on' => $this->isWhiteListOn,
             'whitelist_ip' => $this->whitelistIP,
             'show_monthly' => $this->isShownMonthly,

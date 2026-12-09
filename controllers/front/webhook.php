@@ -25,6 +25,7 @@ use YounitedpayAddon\Service\LoggerService;
 use YounitedpayAddon\Service\OrderService;
 use YounitedpayAddon\Service\PaymentService;
 use YounitedpayAddon\Utils\ServiceContainer;
+use YounitedpayAddon\Utils\ToolsYounited;
 use YounitedPaySDK\Client as WebHookClient;
 use YounitedPaySDK\Response\AbstractResponse;
 
@@ -32,6 +33,9 @@ class YounitedpayWebhookModuleFrontController extends ModuleFrontController
 {
     /** @var \PaymentModule */
     public $module;
+
+    /** api_version stored on contracts created with the v1 API (PaymentService::saveContractInit) */
+    const LEGACY_API_VERSION = '2024-01-01';
 
     /** @var LoggerService */
     public $loggerService;
@@ -41,39 +45,67 @@ class YounitedpayWebhookModuleFrontController extends ModuleFrontController
     {
     }
 
+    /**
+     * Legacy (API v1) callback, kept only so that contracts created with the v1 API can still be
+     * cancelled or refunded after the merchant switched to v2 (new contracts use v2 and the
+     * `notification` controller). It acts on v1 contracts only. Every refusal sends the same answer so
+     * this unauthenticated endpoint reveals nothing about carts or contracts; the reason is logged.
+     */
     public function initContent()
     {
-        $clientSDK = new WebHookClient();
-        $idShop = $this->context->shop->id;
-        $isProduction = (bool) \Configuration::get(Younitedpay::PRODUCTION_MODE, null, null, $idShop);
-        $suffix = $isProduction === true ? '_PRODUCTION' : '';
-        $webHookSecret = \Configuration::get(Younitedpay::WEBHOOK_SECRET . $suffix, null, null, $idShop);
-        $clientSDK->setCredential('', $webHookSecret);
-
         /* @var LoggerService */
         $this->loggerService = ServiceContainer::getInstance()->get(LoggerService::class);
+
+        // Only the URL (query string included) is signed: parameters are never read from the body (SEC-36)
+        $idCart = (int) ToolsYounited::getQueryValue('id_cart');
+        if ($idCart <= 0) {
+            $this->denyAccess('no cart id provided');
+        }
+
+        /** @var PaymentService $paymentService */
+        $paymentService = ServiceContainer::getInstance()->get(PaymentService::class);
+
+        /** @var YounitedPayContract $younitedContract */
+        $younitedContract = $paymentService->getContractByCart($idCart);
+        if ((int) $younitedContract->id_order <= 0 || empty($younitedContract->country_code)) {
+            $this->denyAccess('no order found for cart ' . $idCart);
+        }
+
+        if ($younitedContract->api_version !== self::LEGACY_API_VERSION) {
+            $this->denyAccess('contract of cart ' . $idCart . ' is not an API v1 contract');
+        }
+
+        $idShop = (int) (new Order($younitedContract->id_order))->id_shop;
+        $isoCodeSuffix = '_' . strtoupper($younitedContract->country_code);
+        $isProduction = (bool) \Configuration::get(Younitedpay::PRODUCTION_MODE . $isoCodeSuffix, null, null, $idShop);
+        $suffix = ($isProduction === true ? '_PRODUCTION' : '') . $isoCodeSuffix;
+
+        $webHookSecret = \Configuration::get(Younitedpay::WEBHOOK_SECRET . $suffix, null, null, $idShop);
+        if (Younitedpay::isWebhookSecretUsable($webHookSecret) === false) {
+            // Fail closed: an HMAC computed with an empty or publicly known key can be forged by anyone
+            $this->denyAccess('webhook secret not configured for ' . $younitedContract->country_code);
+        }
+
+        $clientSDK = new WebHookClient();
+        $clientSDK->setCredential('', $webHookSecret);
+        // Signed URL rebuilt on the configured shop domain, not on the Host header (SEC-10)
+        $clientSDK->setWebhookUrl(ToolsYounited::getWebhookSignedUrl($this->context->shop));
 
         /** @var AbstractResponse $response */
         $response = $clientSDK->retrieveCallbackResponse();
 
-        $this->loggerService->addLogAPI(json_encode($response), 'Info', $this);
-
-        if ($response->getStatusCode() === 401) {
-            $this->endResponse('Accès refusé : ' . $response->getReasonPhrase());
+        if ($response->getStatusCode() !== 200) {
+            $this->denyAccess('signature refused: ' . $response->getReasonPhrase());
         }
 
-        $idCart = (int) Tools::getValue('id_cart');
+        $this->loggerService->addLogAPI('Legacy webhook accepted for cart ' . $idCart, 'Info', $this);
 
-        if ((bool) $idCart === false) {
-            $this->endResponse('Error, no Cart Id Provided');
-        }
-
-        if (Tools::getValue('cancel') !== false) {
+        if (ToolsYounited::getQueryValue('cancel') !== false) {
             $this->updateContractStatus($idCart, 'cancel');
             $this->endResponse('Cancel contract confirmed Cart ID' . $idCart);
         }
 
-        if (Tools::getValue('widhdrawn') !== false) {
+        if (ToolsYounited::getQueryValue('widhdrawn') !== false) {
             $this->updateContractStatus($idCart, 'withdrawn');
             $this->endResponse('Withdrawn contract confirmed Cart ID' . $idCart);
         }
@@ -81,11 +113,31 @@ class YounitedpayWebhookModuleFrontController extends ModuleFrontController
         $this->endResponse('No parameter catched on webhook', false);
     }
 
-    protected function endResponse($message, $error = true)
+    /**
+     * Same answer for every refusal; the reason only goes to the log
+     *
+     * @param string $reason
+     */
+    protected function denyAccess($reason)
     {
+        // Unauthenticated refusal: limited back-office log (SEC-19)
+        $this->loggerService->addLogLimited('Legacy webhook refused: ' . $reason, '[younitedpay webhook]', 'webhook', $this);
+        $this->endResponse('Access denied', false, 401);
+    }
+
+    protected function endResponse($message, $error = true, $httpCode = 200)
+    {
+        // Machine-to-machine answer: never rendered as HTML by a browser
+        if (headers_sent() === false) {
+            header('Content-Type: text/plain; charset=utf-8');
+            header('X-Content-Type-Options: nosniff');
+        }
+
         if ($error) {
             $this->loggerService->addLog($message, '[younitedpay webhook]', 'info', $this);
         }
+
+        http_response_code((int) $httpCode);
 
         if (version_compare(_PS_VERSION_, '1.7.5', '>=')) {
             $this->ajaxRender($message);
@@ -114,7 +166,7 @@ class YounitedpayWebhookModuleFrontController extends ModuleFrontController
         if ($typeUpdate === 'cancel') {
             $newIdState = false !== getenv('_PS_OS_CANCELED_') ? _PS_OS_CANCELED_ : (int) Configuration::get('PS_OS_CANCELED');
             if ($newIdState === $order->current_state) {
-                $this->endResponse('Already canceled (Order ' . $order->id . ' - ' . $order->reference . ')');
+                $this->endResponse('Already canceled (Order ' . $order->id . ')');
             }
 
             if ($orderservice->setCancelOnYounitedContract($idCart) !== true) {
@@ -144,7 +196,14 @@ class YounitedpayWebhookModuleFrontController extends ModuleFrontController
         $history->id_order = (int) $order->id;
         $history->id_employee = 0;
         $use_existings_payment = !$order->hasInvoice();
-        $history->changeIdOrderState((int) $id_order_state, $order, $use_existings_payment);
+
+        // The hooks fired by this change must not call the API back (SEC-13)
+        OrderService::setSyncFromYounited(true);
+        try {
+            $history->changeIdOrderState((int) $id_order_state, $order, $use_existings_payment);
+        } finally {
+            OrderService::setSyncFromYounited(false);
+        }
         $history->add();
     }
 }

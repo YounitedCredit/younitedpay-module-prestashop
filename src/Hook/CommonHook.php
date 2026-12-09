@@ -60,6 +60,7 @@ class CommonHook extends AbstractHook
         foreach (Shop::getShops() as $oneShop) {
             $idShop = $oneShop['id_shop'];
             $shopCodeNotSet = true;
+            $countriesWithoutSecret = [];
             foreach (Younitedpay::AVAILABLE_COUNTRIES as $country) {
                 $client = new YounitedClient($idShop, Context::getContext()->language->id, [], $country);
 
@@ -74,9 +75,26 @@ class CommonHook extends AbstractHook
                 if ($shopCodeNotSet === true) {
                     $shopCodeNotSet = $isProductionMode === false ? empty($shopCode) : empty($shopCodeProduction);
                 }
+
+                $webHookSecret = Configuration::get(
+                    Younitedpay::WEBHOOK_SECRET . ($isProductionMode === true ? '_PRODUCTION' : '') . '_' . $country,
+                    null,
+                    null,
+                    $idShop
+                );
+                if (Younitedpay::isWebhookSecretUsable($webHookSecret) === false) {
+                    $countriesWithoutSecret[] = $country;
+                }
             }
             if ($shopCodeNotSet === true) {
                 $controller->warnings[] = $this->l('Younited Pay Module - Warning - No shop code selected - Please configure your Shop code for Shop N°') . $idShop;
+            }
+            if (empty($countriesWithoutSecret) === false) {
+                $controller->warnings[] = sprintf(
+                    $this->l('Younited Pay Module - Warning - No valid webhook secret for %s on Shop N°%s - Order statuses are not updated by Younited until you enter the webhook secret of your Younited Pay account'),
+                    implode(', ', $countriesWithoutSecret),
+                    $idShop
+                );
             }
         }
     }

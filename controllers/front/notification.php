@@ -25,6 +25,7 @@ use YounitedpayAddon\Service\LoggerService;
 use YounitedpayAddon\Service\OrderService;
 use YounitedpayAddon\Service\PaymentService;
 use YounitedpayAddon\Utils\ServiceContainer;
+use YounitedpayAddon\Utils\ToolsYounited;
 use YounitedPaySDK\Webhook\Webhook;
 
 class YounitedpayNotificationModuleFrontController extends ModuleFrontController
@@ -73,27 +74,36 @@ class YounitedpayNotificationModuleFrontController extends ModuleFrontController
         /* @var LoggerService */
         $this->loggerService = ServiceContainer::getInstance()->get(LoggerService::class);
 
-        $idCart = (int) Tools::getValue('id_cart');
+        // Only the URL (query string included) is signed: parameters are never read from the body
+        $idCartParameter = ToolsYounited::getQueryValue('id_cart');
+        $idCart = (int) $idCartParameter;
 
         $cart = new Cart($idCart);
 
-        if (Tools::getValue('id_cart') === 'test_webhook') {
-            $countryCode = Tools::getValue('country_code', 'FR');
-            $isoCodeSuffix = '_' . strtoupper($countryCode);
+        if ($idCartParameter === 'test_webhook') {
+            // Allowlist: the country code selects the secret and is never sent back in the answer
+            $countryCode = ToolsYounited::getAllowedCountryCode(ToolsYounited::getQueryValue('country_code', 'FR'));
+            if ($countryCode === null) {
+                $this->loggerService->addLogLimited('Test webhook refused: unknown country code', '[younitedpay notification]', 'test_webhook', $this);
+                $this->endResponse('400 - Bad request', false, 400);
+            }
+
+            $isoCodeSuffix = '_' . $countryCode;
             $idShop = $this->context->shop->id;
             $isProduction = (bool) \Configuration::get(Younitedpay::PRODUCTION_MODE . $isoCodeSuffix, null, null, $idShop);
             $suffix = $isProduction === true ? '_PRODUCTION' : '';
             $suffix .= $isoCodeSuffix;
 
-            $webHookSecret = \Configuration::get(Younitedpay::WEBHOOK_SECRET . $suffix, null, null, $idShop);
-            $webhook = new Webhook($webHookSecret);
-
-            if ($webhook->getErrorResponse() !== false) {
-                $this->endResponse($webhook->getErrorResponse());
-            }
+            $this->verifyWebhook(
+                \Configuration::get(Younitedpay::WEBHOOK_SECRET . $suffix, null, null, $idShop),
+                $countryCode
+            );
 
             $this->endResponse('200 - Test complete ! Well done!');
         }
+
+        // Authenticate first (SEC-08): nothing about the cart, contract or order is looked up or answered before
+        list($webhook, $verifiedSecret) = $this->authenticateWebhook();
 
         /* @var PaymentService $this->paymentService */
         $this->paymentService = ServiceContainer::getInstance()->get(PaymentService::class);
@@ -101,23 +111,29 @@ class YounitedpayNotificationModuleFrontController extends ModuleFrontController
         /* @var YounitedPayContract $this->younitedContract */
         $this->younitedContract = $this->paymentService->getContractByCart($idCart);
 
-        if ((int) $this->younitedContract->id_order <= 0) {
-            $this->endResponse('Error on contract activation, no order found with this cart (ID ' . $idCart . ')');
+        if (Validate::isLoadedObject($this->younitedContract) === false) {
+            $this->endResponse('200 - No contract found with this cart (ID ' . $idCart . ')');
         }
 
-        $this->younitedContract = $this->paymentService->getContractByCart($idCart);
+        // No order yet is a normal case: payment.created / payment.updated (Accepted, Executed) create it.
+        // Cancel and refund events check for an order themselves (processWebhookEvent).
+        // The signature must come from the secret of the contract country, in the shop of the order
+        // (or of the cart while the order does not exist yet)
+        $idOrder = (int) $this->younitedContract->id_order;
+        $idShop = $idOrder > 0 ? (int) (new Order($idOrder))->id_shop : (int) $cart->id_shop;
         $isoCodeSuffix = '_' . strtoupper($this->younitedContract->country_code);
-
-        $idShop = $this->context->shop->id;
         $isProduction = (bool) \Configuration::get(Younitedpay::PRODUCTION_MODE . $isoCodeSuffix, null, null, $idShop);
-        $suffix = $isProduction === true ? '_PRODUCTION' : '';
-        $suffix .= $isoCodeSuffix;
-
-        $webHookSecret = \Configuration::get(Younitedpay::WEBHOOK_SECRET . $suffix, null, null, $idShop);
-        $webhook = new Webhook($webHookSecret);
-
-        if ($webhook->getErrorResponse() !== false) {
-            $this->endResponse($webhook->getErrorResponse());
+        $contractSecret = \Configuration::get(
+            Younitedpay::WEBHOOK_SECRET . ($isProduction === true ? '_PRODUCTION' : '') . $isoCodeSuffix,
+            null,
+            null,
+            $idShop
+        );
+        if ($idShop !== (int) $this->context->shop->id
+            || Younitedpay::isWebhookSecretUsable($contractSecret) === false
+            || hash_equals((string) $contractSecret, (string) $verifiedSecret) === false
+        ) {
+            $this->endResponse('200 - Webhook not signed for the shop and country of this cart (ID ' . $idCart . ')');
         }
 
         /** @var YounitedPaySDK\Model\Webhook\EventNotification $webhookNotification */
@@ -127,7 +143,14 @@ class YounitedpayNotificationModuleFrontController extends ModuleFrontController
             $this->endResponse('400 - No parameter caught on webhook', false);
         }
 
-        $this->loggerService->addLogAPI(json_encode($webhookNotification->jsonSerialize()), 'Info', $this);
+        // Only identifiers, status and amount are logged, never the raw payload
+        $this->loggerService->addLogAPI(json_encode([
+            'type' => $webhookNotification->getType(),
+            'notificationId' => $webhookNotification->getNotificationId(),
+            'paymentId' => $webhookNotification->getData()->getPaymentId(),
+            'status' => $webhookNotification->getData()->getStatus(),
+            'amount' => $webhookNotification->getData()->getAmount(),
+        ]), 'Info', $this);
 
         if (Validate::isLoadedObject($cart) === false
             || $this->module->active == 0
@@ -137,7 +160,7 @@ class YounitedpayNotificationModuleFrontController extends ModuleFrontController
             $this->endResponse('200 - Error with the cart on webhook');
         }
 
-        $this->paymentId = $webhookNotification->getData()->getPaymentId() ?? '';
+        $this->paymentId = $webhookNotification->getData()->getPaymentId() !== null ? $webhookNotification->getData()->getPaymentId() : '';
 
         switch ($webhookNotification->getType()) {
             case self::EVENT_TYPE_PAYMENT_UPDATED:
@@ -153,7 +176,7 @@ class YounitedpayNotificationModuleFrontController extends ModuleFrontController
                     $_POST['id_cart'] = (int) $idCart;
                     $_POST['granted'] = 1;
                     $controller = new YounitedpayValidationModuleFrontController();
-                    $this->endResponse($controller->initContent());
+                    $this->endValidationResponse($controller->initContent());
                 }
                 if ($webhookNotification->getData()->getStatus() !== self::PAYMENT_STATUS_CANCELLED) {
                     $this->endResponse('400 - Event type not treat on webhook', false);
@@ -168,7 +191,7 @@ class YounitedpayNotificationModuleFrontController extends ModuleFrontController
                 $_POST['id_cart'] = (int) $idCart;
                 $_POST['granted'] = 1;
                 $controller = new YounitedpayValidationModuleFrontController();
-                $this->endResponse($controller->initContent());
+                $this->endValidationResponse($controller->initContent());
                 break;
             case self::EVENT_TYPE_PERSONAL_LOAN_CUSTOMER_WITHDRAWAL:
                 $this->endResponse('400 - Event type not treat on webhook', false);
@@ -178,8 +201,120 @@ class YounitedpayNotificationModuleFrontController extends ModuleFrontController
         }
     }
 
-    protected function endResponse($message, $error = true)
+    /**
+     * Authenticate the webhook with the secret of one of the countries of the requested shop, before any lookup
+     * (SEC-08). Every refusal gets the same answer; the reason is only logged. 503 only when the shop has no
+     * webhook secret at all (says nothing about carts or contracts).
+     *
+     * @return array [Webhook, string verified secret]
+     */
+    protected function authenticateWebhook()
     {
+        $idShop = (int) $this->context->shop->id;
+        $signedUrl = ToolsYounited::getWebhookSignedUrl($this->context->shop);
+        $hasSecret = false;
+        $reasons = [];
+
+        foreach (Younitedpay::AVAILABLE_COUNTRIES as $country) {
+            $isProduction = (bool) \Configuration::get(Younitedpay::PRODUCTION_MODE . '_' . $country, null, null, $idShop);
+            $secret = \Configuration::get(
+                Younitedpay::WEBHOOK_SECRET . ($isProduction === true ? '_PRODUCTION' : '') . '_' . $country,
+                null,
+                null,
+                $idShop
+            );
+            if (Younitedpay::isWebhookSecretUsable($secret) === false) {
+                continue;
+            }
+            $hasSecret = true;
+
+            $webhook = new Webhook($secret, 300, $signedUrl);
+            $errorResponse = $webhook->getErrorResponse();
+            if ($errorResponse === false) {
+                return [$webhook, $secret];
+            }
+            if (strpos($errorResponse, '401') !== 0) {
+                // Signature verified with this secret, but the content cannot be read
+                $this->endResponse($errorResponse, true, 400);
+            }
+            $reasons[$country] = $errorResponse;
+        }
+
+        // Unauthenticated refusals: limited back-office log (SEC-19)
+        if ($hasSecret === false) {
+            $this->loggerService->addLogLimited('Webhook refused: no webhook secret configured', '[younitedpay notification]', 'notification_secret', $this);
+            $this->endResponse('503 - Webhook secret not configured', false, 503);
+        }
+
+        $this->loggerService->addLogLimited('Webhook refused: ' . json_encode($reasons), '[younitedpay notification]', 'notification', $this);
+        $this->endResponse('401 - Unauthorized', false, 401);
+    }
+
+    /**
+     * Verify the signature, the freshness (5 minutes, SDK) and the secret of the webhook; stop with an HTTP error otherwise
+     *
+     * @param mixed $webHookSecret
+     * @param string $countryCode One of Younitedpay::AVAILABLE_COUNTRIES (checked by the caller)
+     *
+     * @return Webhook
+     */
+    protected function verifyWebhook($webHookSecret, $countryCode)
+    {
+        if (Younitedpay::isWebhookSecretUsable($webHookSecret) === false) {
+            // Empty or publicly known secret: no signature can be trusted (SEC-07).
+            // 503 so that Younited sends the webhook again once the merchant entered the secret.
+            // No request value in the answer (reflected XSS); the allowlisted country only goes to the log
+            $this->loggerService->addLogLimited(
+                'Test webhook refused: webhook secret not configured for ' . $countryCode,
+                '[younitedpay notification]',
+                'test_webhook',
+                $this
+            );
+            $this->endResponse('503 - Webhook secret not configured', false, 503);
+        }
+
+        $webhook = new Webhook($webHookSecret, 300, ToolsYounited::getWebhookSignedUrl($this->context->shop));
+
+        if ($webhook->getErrorResponse() !== false) {
+            // "401 - Hash not accepted.", "401 - Stale webhook timestamp", "400 - ..."
+            $errorResponse = $webhook->getErrorResponse();
+            $httpCode = (int) substr($errorResponse, 0, 3);
+            // Unauthenticated refusal: limited back-office log (SEC-19)
+            $this->loggerService->addLogLimited('Test webhook refused: ' . $errorResponse, '[younitedpay notification]', 'test_webhook', $this);
+            $this->endResponse($errorResponse, false, $httpCode >= 400 ? $httpCode : 400);
+        }
+
+        return $webhook;
+    }
+
+    /**
+     * Send the answer of the validation controller with the HTTP code it starts with: a non-2xx code makes
+     * Younited send the webhook again when the order could not be created yet (SEC-12)
+     *
+     * @param string $message "200 - ..." or "503 - ..."
+     */
+    protected function endValidationResponse($message)
+    {
+        $httpCode = (int) substr((string) $message, 0, 3);
+        if ($httpCode < 200 || $httpCode > 599) {
+            $httpCode = 200;
+        }
+
+        $this->endResponse($message, $httpCode >= 300, $httpCode);
+    }
+
+    protected function endResponse($message, $error = true, $httpCode = 200)
+    {
+        if ((int) $httpCode !== 200) {
+            http_response_code((int) $httpCode);
+        }
+
+        // Machine-to-machine answer: never rendered as HTML by a browser
+        if (headers_sent() === false) {
+            header('Content-Type: text/plain; charset=utf-8');
+            header('X-Content-Type-Options: nosniff');
+        }
+
         if ($error) {
             $this->loggerService->addLog($message, '[younitedpay notification]', 'info', $this);
         } else {
@@ -225,7 +360,7 @@ class YounitedpayNotificationModuleFrontController extends ModuleFrontController
             $newIdState = false !== getenv('_PS_OS_CANCELED_') ? _PS_OS_CANCELED_ : (int) Configuration::get('PS_OS_CANCELED');
 
             if ((int) $newIdState === $order->current_state) {
-                $this->endResponse('200 - Already cancelled (Order ' . $order->id . ' - ' . $order->reference . ')');
+                $this->endResponse('200 - Already cancelled (Order ' . $order->id . ')');
             }
 
             if ($orderService->setCancelOnYounitedContract($order->id_cart) !== true) {
@@ -239,7 +374,7 @@ class YounitedpayNotificationModuleFrontController extends ModuleFrontController
             $newIdState = false !== getenv('_PS_OS_REFUND_') ? _PS_OS_REFUND_ : Configuration::get('PS_OS_REFUND');
 
             if ((int) $newIdState === $order->current_state) {
-                $this->endResponse('200 - Already withdraw (Order ' . $order->id . ' - ' . $order->reference . ')');
+                $this->endResponse('200 - Already withdraw (Order ' . $order->id . ')');
             }
 
             if ($orderService->setWithdrawnOnYounitedContract($order->id_cart) !== true) {
@@ -285,7 +420,14 @@ class YounitedpayNotificationModuleFrontController extends ModuleFrontController
         $history->id_order = (int) $order->id;
         $history->id_employee = 0;
         $use_existings_payment = !$order->hasInvoice();
-        $history->changeIdOrderState((int) $id_order_state, $order, $use_existings_payment);
+
+        // The hooks fired by this change must not call the API back (SEC-13)
+        OrderService::setSyncFromYounited(true);
+        try {
+            $history->changeIdOrderState((int) $id_order_state, $order, $use_existings_payment);
+        } finally {
+            OrderService::setSyncFromYounited(false);
+        }
 
         try {
             return $history->add();

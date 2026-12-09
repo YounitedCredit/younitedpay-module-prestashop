@@ -65,6 +65,7 @@ $_MODULE['<{younitedpay}prestashop>adminprocessloggercontroller_f51c7af7c02cd3a8
 $_MODULE['<{younitedpay}prestashop>adminprocessloggercontroller_9ca4bc48596557840045a7477c803657'] = 'Vous devez spécifier un nombre de jour pour l\'effacement automatique';
 $_MODULE['<{younitedpay}prestashop>adminprocessloggercontroller_5988c28d05527a0d0ce8ae3da1134352'] = 'Les paramètres de logs ont été mis à jour avec succès';
 $_MODULE['<{younitedpay}prestashop>hookadminorder_058a58bd36aafd429ee100a354dd4a9d'] = 'Rembourser sur Younited Pay';
+$_MODULE['<{younitedpay}prestashop>hookadminorder_0bf22b9a0c66f0d4f9c8747fe5760062'] = 'Le remboursement n\'est possible qu\'après l\'activation du crédit (livraison de la commande). Pour annuler la commande, passez-la au statut Annulé.';
 $_MODULE['<{younitedpay}prestashop>commonhook_afb5a47d1504231a95cfca9e52a217f4'] = '\"Générer un avoir\" doit être sélectionné pour le remboursement avec Younited Pay';
 $_MODULE['<{younitedpay}prestashop>commonhook_f473fb6d1cd3a547bad7d0bdecbf6656'] = 'Remboursement Younited Pay';
 $_MODULE['<{younitedpay}prestashop>commonhook_b64441d52e55413e9445111e4179c0c2'] = 'Younited Pay Module - Attention - Aucun shop code sélectionné - Merci de configurer le shop code pour votre boutique N°';
@@ -204,6 +205,7 @@ $_MODULE['<{younitedpay}prestashop>settings-form_14c43997438131eebd56da809fea48a
 $_MODULE['<{younitedpay}prestashop>settings-form_a7e1d0aab1f02d32f29365ca482a5da8'] = 'Ces informations se trouvent dans votre tableau de bord : Paramètres > Paramètres généraux';
 $_MODULE['<{younitedpay}prestashop>settings-form_734082edf44417dd19cc65943aa65c36'] = 'Client secret';
 $_MODULE['<{younitedpay}prestashop>settings-form_04bc0db73d13fc12aad0b6ee165ad606'] = 'Saisissez votre Client Secret';
+$_MODULE['<{younitedpay}prestashop>settings-form_b3cbff0faac155558bb8905964183f92'] = 'Configuré - laissez vide pour conserver la valeur actuelle';
 $_MODULE['<{younitedpay}prestashop>settings-form_2d7c0260e733582d5a9d34458a8a4a2c'] = 'Webhook secret';
 $_MODULE['<{younitedpay}prestashop>settings-form_08e248c597fb5d52aa3d952baf73a717'] = 'Saisissez votre WebHook Secret';
 $_MODULE['<{younitedpay}prestashop>settings-form_15f7b58818dcb990d4a6cb9dc7dbb6d6'] = 'Activer la whitelist d\'IP';
@@ -276,4 +278,7 @@ $_MODULE['<{younitedpay}prestashop>content_a7fa405610f0ba3ff6025c54ce78985e'] = 
 $_MODULE['<{younitedpay}prestashop>content_f42ae96c1aacec1ad90b014e90017e82'] = '\"[Le Vendeur] propose à ses Clients le service de crédit de Younited Pay pour le règlement de leurs achats et l\'exécution du paiement. Cela est conditionné par l\'acceptation par le Client du contrat de crédit proposé par Younited.\"';
 $_MODULE['<{younitedpay}prestashop>content_803e78e989c97d3369a64423cdbb4aee'] = '\"Tout refus d’octroi de crédit par Younited pour une commande pourra entraîner l’annulation de celle-ci.';
 $_MODULE['<{younitedpay}prestashop>content_5ce1494677fb4b3aacfab319ededc17c'] = 'Toute résiliation des CGV qui lient le Client et [le Vendeur] entraîne la résiliation du contrat de crédit entre Younited et le Client.\"';
+$_MODULE['<{younitedpay}prestashop>adminyounitedpayprocesslogger_f9fab04c403089959d655a15a4784f41'] = 'Nom de fichier de log invalide.';
+$_MODULE['<{younitedpay}prestashop>adminyounitedpayprocesslogger_6a8561b5cb2f959c3666d372017b9090'] = 'Journaliser les réponses d\'offres complètes';
+$_MODULE['<{younitedpay}prestashop>adminyounitedpayprocesslogger_e41a2159ce904f5f5e96538b83fd5ab3'] = 'Pour le support uniquement : écrit chaque réponse d\'offres dans les fichiers de log (fichiers volumineux)';
 $_MODULE['<{younitedpay}prestashop>content_7cbcb90cc3123f0009733ceeb666274d'] = 'Par ailleurs, ajouter également à vos conditions générales de vente (CGV) (conformément à l\'Article L312-45, sous peine d’amende) :\"Le montant est payé par un crédit octroyé par Younited inscrit sur le REGAFI sous le numéro 13156.\"';

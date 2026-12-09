@@ -32,7 +32,6 @@ use Younitedpay;
 use YounitedpayAddon\Entity\YounitedPayContract;
 use YounitedpayAddon\Service\LoggerService;
 use YounitedpayAddon\Service\OrderService;
-use YounitedpayAddon\Service\PaymentService;
 use YounitedpayAddon\Utils\ServiceContainer;
 use YounitedpayClasslib\Hook\AbstractHook;
 
@@ -48,10 +47,14 @@ class HookAdminOrder extends AbstractHook
         'displayAdminOrderTabContent',
         'actionOrderStatusPostUpdate',
         'actionOrderSlipAdd',
+        'actionBeforeUpdateCancelProductFormHandler',
         'actionValidateOrder',
         'displayAdminOrder',
         'displayAdminOrderTop',
     ];
+
+    /** Cancellation of products of an unpaid order: same form as the refunds, but nothing is refunded */
+    const ROUTE_PRODUCT_CANCELLATION = 'admin_orders_cancellation';
 
     public function displayAdminOrderTabOrder($params)
     {
@@ -84,16 +87,24 @@ class HookAdminOrder extends AbstractHook
         /** @var \OrderState $orderStatus */
         $orderStatus = $params['newOrderStatus'];
 
-        $order = new \Order((int) $params['id_order']);
+        $order = $this->loadOrder((int) $params['id_order']);
 
         if ($order->module !== $this->module->name) {
             return;
         }
 
-        $statusActivating = json_decode(Configuration::get(Younitedpay::ORDER_STATE_DELIVERED), true);
+        // State set by a Younited notification: the payment is already cancelled / refunded at Younited (SEC-13)
+        if (OrderService::isSyncFromYounited() === true) {
+            return;
+        }
+
+        $statusActivating = json_decode((string) Configuration::get(Younitedpay::ORDER_STATE_DELIVERED), true);
+        if (is_array($statusActivating) === false) {
+            $statusActivating = [];
+        }
 
         /** @var OrderService $orderservice */
-        $orderservice = ServiceContainer::getInstance()->get(OrderService::class);
+        $orderservice = $this->getOrderService();
 
         if (in_array((string) $orderStatus->id, $statusActivating) === true) {
             $orderservice->activateOrder($order->id, $order->id_shop);
@@ -118,6 +129,24 @@ class HookAdminOrder extends AbstractHook
 
             $orderservice->withdrawnContract($order->id, $order->id_shop, '', $amountWithdrawn);
         }
+    }
+
+    /**
+     * @param int $idOrder
+     *
+     * @return \Order
+     */
+    protected function loadOrder($idOrder)
+    {
+        return new \Order((int) $idOrder);
+    }
+
+    /**
+     * @return OrderService
+     */
+    protected function getOrderService()
+    {
+        return ServiceContainer::getInstance()->get(OrderService::class);
     }
 
     private function renderTemplate($params)
@@ -162,22 +191,8 @@ class HookAdminOrder extends AbstractHook
 
         $countOrders = \Order::getByReference($order->reference)->count();
 
-        /** @var OrderService $orderService */
-        $orderService = ServiceContainer::getInstance()->get(OrderService::class);
-        $younitedContract = $orderService->getYounitedContract($order->id_cart, 'cart');
-
-        /** @var PaymentService $paymentService */
-        $paymentService = ServiceContainer::getInstance()->get(PaymentService::class);
-        $paymentService->updateMerchantReference($younitedContract, $order);
-
-        $loggerService->addLogAPI(
-            sprintf(
-                '[actionValidateOrder] - Updating merchant reference for order %s',
-                $order->id . '-' . $order->reference
-            ),
-            'Info',
-            $this
-        );
+        // No Younited API call here: the order has no state yet. The merchant reference and the split payment
+        // activation are sent by PaymentService::validateOrder() once the order is created (SEC-16)
 
         /** @var Cart $cart */
         $cart = $params['cart'];
@@ -330,6 +345,165 @@ class HookAdminOrder extends AbstractHook
 
             return $orderservice->withdrawnContract($params['order']->id, $params['order']->id_shop, '', (float) $amountToRefund);
         }
+    }
+
+    /**
+     * Refund forms of the order page (PS 1.7.7+: partial refund, standard refund, return of products) are
+     * submitted through this hook before anything is written. Only a refund asked through Younited Pay (checkbox
+     * "Refund on YounitedPay", the one actionOrderSlipAdd sends to Younited) is checked: any other refund is a
+     * manual one, made by the merchant on Younited's side, and PrestaShop records it as usual.
+     * Younited refunds only an executed payment: when the contract is not activated, the refund asked through
+     * Younited Pay is refused here, so that no credit slip, stock movement or refund is recorded in PrestaShop.
+     * The merchant cancels the order instead (SEC-16).
+     *
+     * The refusal does not rely on an exception alone: PrestaShop 8 swallows any exception thrown by a module in a
+     * hook (outside debug mode) and would go on with the refund. The form data, passed by reference, asks for
+     * neither a credit slip nor a voucher: the refund command of the core then fails before writing anything.
+     *
+     * @param array $params form_data (by reference), id (id of the order)
+     *
+     * @throws \Exception Shown to the merchant as the error of the refund form, where PrestaShop lets it through
+     */
+    public function actionBeforeUpdateCancelProductFormHandler($params)
+    {
+        if (isset($params['id']) === false || $this->isYounitedRefundAsked() === false) {
+            return;
+        }
+        if ($this->getCurrentRoute() === self::ROUTE_PRODUCT_CANCELLATION) {
+            return;
+        }
+
+        $order = $this->loadOrder((int) $params['id']);
+        if (isset($order->module) === false || $order->module !== $this->module->name) {
+            return;
+        }
+
+        $orderService = $this->getOrderService();
+        $younitedContract = $orderService->getYounitedContract((int) $order->id, 'order');
+        if (OrderService::isRefundableContract($younitedContract) === true) {
+            return;
+        }
+
+        if (isset($params['form_data']) === true && is_array($params['form_data']) === true) {
+            $params['form_data']['credit_slip'] = false;
+            $params['form_data']['voucher'] = false;
+        }
+
+        $this->getLoggerService()->addLog(
+            'Refund refused in the back office: the payment is not executed (contract not activated) or is cancelled',
+            'Order ' . (int) $order->id,
+            'info',
+            $this
+        );
+
+        // l() returns HTML-escaped text, escaped again by the back-office templates
+        $message = html_entity_decode(
+            $this->l('The refund is only possible once the credit is activated (order delivered). To cancel the order, set it to the Canceled status.'),
+            ENT_QUOTES,
+            'UTF-8'
+        );
+
+        if ($this->isModuleErrorShownByHook() === false) {
+            $this->addFlashError($message);
+
+            return;
+        }
+
+        throw $this->buildRefundRefusedException($message);
+    }
+
+    /**
+     * Whether the merchant asked the refund through Younited Pay: same checkbox as actionOrderSlipAdd
+     *
+     * @return bool
+     */
+    protected function isYounitedRefundAsked()
+    {
+        return (bool) Tools::isSubmit('doPartialRefundYounitedPay');
+    }
+
+    /**
+     * Whether an exception thrown in a hook reaches the controller, which shows its message: PrestaShop 1.7.x lets
+     * it through and PrestaShop 9 rethrows a ModuleErrorInterface, but PrestaShop 8 swallows it.
+     *
+     * @return bool
+     */
+    protected function isModuleErrorShownByHook()
+    {
+        return version_compare(_PS_VERSION_, '8.0.0', '<') || version_compare(_PS_VERSION_, '9.0.0', '>=');
+    }
+
+    /**
+     * @param string $message
+     */
+    protected function addFlashError($message)
+    {
+        $request = $this->getCurrentRequest();
+        if ($request === null || method_exists($request, 'getSession') === false) {
+            return;
+        }
+        $session = $request->getSession();
+        if (method_exists($session, 'getFlashBag') === true) {
+            $session->getFlashBag()->add('error', $message);
+        }
+    }
+
+    /**
+     * Only an exception implementing ModuleErrorInterface has its message shown to the merchant.
+     *
+     * @param string $message
+     *
+     * @return \Exception
+     */
+    protected function buildRefundRefusedException($message)
+    {
+        $moduleErrorClass = 'PrestaShop\\PrestaShop\\Core\\Module\\Exception\\ModuleErrorException';
+        if (class_exists($moduleErrorClass) === true) {
+            return new $moduleErrorClass($message);
+        }
+
+        return new \PrestaShopException($message);
+    }
+
+    /**
+     * Symfony route of the current back-office request, empty when unknown
+     *
+     * @return string
+     */
+    protected function getCurrentRoute()
+    {
+        $request = $this->getCurrentRequest();
+        if ($request === null) {
+            return '';
+        }
+
+        return (string) $request->attributes->get('_route');
+    }
+
+    /**
+     * Current Symfony request of the back office, null when unknown
+     *
+     * @return \Symfony\Component\HttpFoundation\Request|null
+     */
+    protected function getCurrentRequest()
+    {
+        if (class_exists('PrestaShop\\PrestaShop\\Adapter\\SymfonyContainer') === false) {
+            return null;
+        }
+        $container = \PrestaShop\PrestaShop\Adapter\SymfonyContainer::getInstance();
+        if ($container === null || $container->has('request_stack') === false) {
+            return null;
+        }
+
+        return $container->get('request_stack')->getCurrentRequest();
+    }
+
+    /**
+     * @return LoggerService
+     */
+    protected function getLoggerService()
+    {
+        return ServiceContainer::getInstance()->get(LoggerService::class);
     }
 
     protected function getPartialRefund($params)
