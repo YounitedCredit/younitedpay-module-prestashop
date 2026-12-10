@@ -32,6 +32,14 @@ class YounitedpaySuccessModuleFrontController extends ModuleFrontController
     /** @var LoggerService */
     private $loggerService;
 
+    /**
+     * Customer of the visitor's cookie (0 when anonymous). Read before PaymentModule::validateOrder(),
+     * which replaces the context customer with the cart's customer.
+     *
+     * @var int
+     */
+    protected $visitorCustomerId = 0;
+
     /** Prevent init content from Front Controller (case cart created by webhook) */
     public function init()
     {
@@ -40,6 +48,7 @@ class YounitedpaySuccessModuleFrontController extends ModuleFrontController
     public function initContent()
     {
         $this->loggerService = ServiceContainer::getInstance()->get(LoggerService::class);
+        $this->visitorCustomerId = (int) Context::getContext()->customer->id;
 
         $orderUrl = Context::getContext()->link->getPageLink(
             'order',
@@ -114,6 +123,13 @@ class YounitedpaySuccessModuleFrontController extends ModuleFrontController
             );
         }
 
+        // The API amount is in EUR: a cart switched to another currency must not be compared with it
+        if ($paymentService->isCurrencyAllowed($cart) === false) {
+            $this->errors[] = $this->l('Not available in this currency (only EUR)', 'success');
+            $paymentService->logError('Cart ' . (int) $cart->id . ' is not in an allowed currency', 'Error Cart currency');
+            $this->redirectWithNotificationsAction($orderUrl, 'Cart currency not allowed');
+        }
+
         $amountCart = $cart->getOrderTotal(true, \Cart::BOTH);
         if (abs($amoutCreditRequested - $amountCart) > 0.5) {
             $this->errors[] = $this->l(
@@ -177,7 +193,31 @@ class YounitedpaySuccessModuleFrontController extends ModuleFrontController
     protected function redirectToOrder($cart, $customer)
     {
         $this->stopIfGrantedAction('Redirect to order');
-        $linkOrder = $this->context->link->getPageLink(
+
+        $linkOrder = $this->getOrderConfirmationLink($cart, $customer);
+        if ($linkOrder === null) {
+            $this->log('Redirect to order', 'Cart ' . (int) $cart->id . ' does not belong to the visitor, no confirmation link');
+            Tools::redirect(Context::getContext()->link->getPageLink('order', null, null, ['step' => 1]));
+        }
+
+        $this->redirectWithNotificationsAction($linkOrder, 'Redirect to order');
+    }
+
+    /**
+     * The confirmation link carries the customer's secure_key: only the owner of the cart receives it (SEC-03)
+     *
+     * @param Cart $cart
+     * @param Customer $customer
+     *
+     * @return string|null null when the visitor does not own the cart
+     */
+    protected function getOrderConfirmationLink($cart, $customer)
+    {
+        if ($this->visitorCustomerId <= 0 || $this->visitorCustomerId !== (int) $cart->id_customer) {
+            return null;
+        }
+
+        return $this->context->link->getPageLink(
             'order-confirmation',
             null,
             null,
@@ -188,8 +228,6 @@ class YounitedpaySuccessModuleFrontController extends ModuleFrontController
                 'key' => $customer->secure_key,
             ]
         );
-
-        $this->redirectWithNotificationsAction($linkOrder, 'Redirect to order');
     }
 
     public function redirectWithNotificationsAction($url, $message)

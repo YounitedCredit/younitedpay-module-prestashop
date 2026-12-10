@@ -149,6 +149,10 @@ class HookFrontProduct extends AbstractHook
                 $idAttribute = $idAttribute > 0 ? $idAttribute : null;
                 $product = new \Product($idProduct);
                 $qty = (int) \Tools::getValue('qty', 1);
+                if (ProductService::isWidgetQuantityAllowed($qty) === false) {
+                    // Same bound as the product controller: every quantity is a new amount, so a new API call (SEC-06)
+                    return '';
+                }
                 $price = $product->getPrice(true, $idAttribute) * $qty;
                 break;
             case $controller instanceof \CartController:

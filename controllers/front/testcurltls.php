@@ -19,10 +19,46 @@
 if (!defined('_PS_VERSION_')) {
     exit;
 }
+use YounitedpayAddon\Service\ConfigService;
+use YounitedpayAddon\Utils\ToolsYounited;
+
+/**
+ * TLS self-test of the back office (ConfigService::isTlsActive()): the shop calls itself over HTTPS.
+ * It answers "ok" only to the one-time token created by the module; any other request gets the usual
+ * page-not-found answer of the shop, so the endpoint reveals nothing (SEC-04)
+ */
 class YounitedpayTestcurltlsModuleFrontController extends ModuleFrontController
 {
     public function initContent()
     {
-        exit('ok');
+        if (ConfigService::consumeTlsProbeToken(ToolsYounited::getQueryValue('token')) !== true) {
+            $this->pageNotFound();
+        }
+
+        $this->endResponse('ok');
+    }
+
+    /**
+     * Same answer as an unknown page of the shop (the token is checked in initContent(), after the redirections
+     * of init(), so that a redirection does not consume it)
+     */
+    protected function pageNotFound()
+    {
+        // FrontController::init() runs once per request: let the page-not-found controller initialize itself
+        FrontController::$initialized = false;
+        Controller::getController('PageNotFoundController')->run();
+        exit;
+    }
+
+    /**
+     * @param string $message
+     */
+    protected function endResponse($message)
+    {
+        if (headers_sent() === false) {
+            header('Content-Type: text/plain; charset=utf-8');
+            header('X-Content-Type-Options: nosniff');
+        }
+        exit($message);
     }
 }

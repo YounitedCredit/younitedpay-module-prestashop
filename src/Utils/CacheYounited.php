@@ -24,9 +24,22 @@ if (!defined('_PS_VERSION_')) {
 }
 
 use YounitedpayClasslib\Utils\CacheStorage\CacheStorage;
+use YounitedpayClasslib\Utils\CacheStorage\Exception\CacheException;
 
+/**
+ * Cache of the module (OAuth token, offers, configuration lists)
+ *
+ * The classlib CacheStorage writes executable PHP files (mode 0777) loaded with include. This class
+ * keeps its API but stores JSON data files, readable by the shop user only, and never includes them.
+ */
 class CacheYounited extends CacheStorage
 {
+    /** Mode of the cache files: owner read/write, group read, nothing for others */
+    const FILE_MODE = 0640;
+
+    /** Mode of the cache directory created by the module */
+    const DIRECTORY_MODE = 0750;
+
     // region Fields
 
     /**
@@ -35,6 +48,121 @@ class CacheYounited extends CacheStorage
      * @var int
      */
     protected $expiry = 3600; // 1h
+
+    /**
+     * Data files, not PHP
+     *
+     * @var string
+     */
+    protected $extension = '.json';
+
+    /**
+     * @throws CacheException
+     */
+    public function __construct()
+    {
+        parent::__construct();
+        $this->removeLegacyPhpFiles();
+    }
+
+    /**
+     * @param string $path
+     *
+     * @throws CacheException
+     */
+    protected function createCacheDirectory($path)
+    {
+        if (is_dir($path) === true) {
+            return;
+        }
+
+        if (@mkdir($path, self::DIRECTORY_MODE) === false && is_dir($path) === false) {
+            throw new CacheException(sprintf('Error while creating cache directory : %s', $path));
+        }
+    }
+
+    /**
+     * Save content in cache by key, as JSON, written atomically with restricted permissions
+     *
+     * @param object|string|array $key
+     * @param object|string|array $content
+     * @param array $params
+     * @param array $optional
+     */
+    public function set($key, $content, $params = [], $optional = [])
+    {
+        $data = [
+            'expiry' => is_null($this->expiry)
+                ? null
+                : date('Y-m-d H:i:s', strtotime(sprintf('+%d seconds', $this->expiry))),
+            'content' => $content,
+        ];
+        if (empty($params) === false) {
+            $data['params'] = $params;
+        }
+        if (empty($optional) === false) {
+            $data['optional'] = $optional;
+        }
+
+        $json = json_encode($data);
+        if ($json === false) {
+            return;
+        }
+
+        $fileName = $this->getKeyFileName($key);
+        $tmpFileName = $fileName . uniqid('', true) . '.tmp';
+        if (file_put_contents($tmpFileName, $json, LOCK_EX) === false) {
+            return;
+        }
+        // Restrict before the file takes its final name
+        @chmod($tmpFileName, self::FILE_MODE);
+        if (@rename($tmpFileName, $fileName) === false) {
+            @unlink($tmpFileName);
+        }
+    }
+
+    /**
+     * Get cache content from key: the file is read and decoded, never included
+     *
+     * @param object|string|array $key
+     *
+     * @return array|false false when there is no (valid) cache
+     */
+    public function get($key)
+    {
+        $fileName = $this->getKeyFileName($key);
+        if (is_file($fileName) === false) {
+            return false;
+        }
+
+        $data = json_decode((string) @file_get_contents($fileName), true);
+
+        return is_array($data) === true ? $data : false;
+    }
+
+    /**
+     * Remove the cache file of a key. CacheStorage::remove() gives a full path to cleanCacheDirectory(), which
+     * expects a file name pattern, so it removes nothing
+     *
+     * @param object|string|array $key
+     */
+    public function remove($key)
+    {
+        $fileName = $this->getKeyFileName($key);
+        if (is_file($fileName) === true) {
+            @unlink($fileName);
+        }
+    }
+
+    /**
+     * The executable PHP cache files written by previous versions (mode 0777) are deleted (SEC-24)
+     */
+    protected function removeLegacyPhpFiles()
+    {
+        foreach (glob($this->directory . '*.php') ?: [] as $legacyFile) {
+            @unlink($legacyFile);
+        }
+    }
 
     /**
      * Check cache is expired

@@ -25,6 +25,7 @@ if (!defined('_PS_VERSION_')) {
 
 use YounitedpayAddon\Logger\ApiLogger;
 use YounitedpayAddon\Repository\PaymentRepository;
+use YounitedpayAddon\Utils\CacheYounited;
 use YounitedpayClasslib\Extensions\ProcessLogger\ProcessLoggerHandler;
 
 class LoggerService
@@ -68,6 +69,34 @@ class LoggerService
         $this->logger->addLog($msg, $objectModel, $objectId, $name, $level);
         $this->logger->closeLogger();
         $this->addLogAPI($msg, $level, $class);
+    }
+
+    /**
+     * Log of an unauthenticated refusal (webhooks): written to the back-office log at most once per minute and
+     * per shop for a given key, so that anonymous requests cannot flood the log table (SEC-19).
+     * Every refusal still goes to the file logs (when enabled, capped per day).
+     *
+     * @param string $msg
+     * @param string $name
+     * @param string $key Kind of refusal, e.g. 'notification'
+     * @param mixed $class
+     */
+    public function addLogLimited($msg, $name, $key, $class = null)
+    {
+        $this->addLogAPI($msg, 'info', $class);
+
+        $cacheStorage = new CacheYounited();
+        $cacheKey = 'log_limit_' . preg_replace('/[^a-z0-9_]/i', '', $key) . '_' . (int) \Context::getContext()->shop->id;
+        $minute = date('YmdHi');
+        $last = $cacheStorage->get($cacheKey);
+        if (isset($last['content']) && $last['content'] === $minute) {
+            return;
+        }
+        $cacheStorage->set($cacheKey, $minute);
+
+        $this->logger->openLogger();
+        $this->logger->addLog($msg . ' (next refusals of this minute: file logs only)', null, null, $name, 'info');
+        $this->logger->closeLogger();
     }
 
     /**

@@ -34,6 +34,15 @@ use YounitedPaySDK\Request\NewAPI\GetPaymentOptionsRequest;
 
 class ProductService
 {
+    /** Maximum GetPaymentOptions calls per minute and per shop, see isOffersCallAllowed() */
+    const MAX_OFFERS_CALLS_PER_MINUTE = 120;
+
+    /** Highest quantity for which the widget asks offers (SEC-06): every quantity is a new amount, so a new API call */
+    const MAX_WIDGET_QUANTITY = 100;
+
+    /** Hook name used by the checkout (payment option, payment controller): never capped, see isOffersCallAllowed() */
+    const CHECKOUT_HOOK = 'payment';
+
     public $module;
 
     /** @var \Context */
@@ -70,7 +79,7 @@ class ProductService
             return $this->noOffers();
         }
 
-        $client = new YounitedClient($this->context->shop->id, $idLang ?? $this->context->language->id);
+        $client = new YounitedClient($this->context->shop->id, $idLang !== null ? $idLang : $this->context->language->id);
         if ($client->isCrendentialsSet() === false || $this->configRepository->checkIPWhitelist() === false || $client->shopCode === '') {
             return $this->noOffers();
         }
@@ -85,7 +94,14 @@ class ProductService
 
         /** @var CacheYounited $cachestorage */
         $cachestorage = new CacheYounited();
-        $cacheExists = $cachestorage->exist((string) $productPrice);
+        // One key for exist / isExpired / get / set (SEC-06): shop, language (country credentials) and amount
+        $cacheKey = sprintf(
+            'offers_%d_%d_%s',
+            (int) $this->context->shop->id,
+            (int) ($idLang !== null ? $idLang : $this->context->language->id),
+            number_format($productPrice, 2, '.', '')
+        );
+        $cacheExists = $cachestorage->exist($cacheKey) && $cachestorage->isExpired($cacheKey) === false;
 
         $isRangeEnabled = (bool) $this->configRepository->getConfig(Younitedpay::SHOW_RANGE_OFFERS);
         $minRange = $this->configRepository->getConfig(Younitedpay::MIN_RANGE_OFFERS, 0);
@@ -102,18 +118,23 @@ class ProductService
 
         $offers = [];
         $rangeOffers = [];
-        if ($cacheExists === true && $cachestorage->isExpired((string) $this->context->language->id . '_' . $productPrice) === false) {
-            $cacheInformations = $cachestorage->get((string) $productPrice);
-            $offers = $cacheInformations['content']['offers'];
-            $rangeOffers = $cacheInformations['content']['ranges'];
-            $emptyRangeOffers = $isRangeEnabled === true && empty($rangeOffers) === true;
-            if (empty($offers) === true || $emptyRangeOffers === true) {
+        $isRangeForced = false;
+        if ($cacheExists === true) {
+            // An answer without offers is cached too: otherwise every request for that amount calls the API again
+            $cacheInformations = $cachestorage->get($cacheKey);
+            if (isset($cacheInformations['content']['offers'], $cacheInformations['content']['ranges']) === true) {
+                $offers = $cacheInformations['content']['offers'];
+                $rangeOffers = $cacheInformations['content']['ranges'];
+                if (isset($cacheInformations['content']['range_enabled'])) {
+                    $isRangeEnabled = (bool) $cacheInformations['content']['range_enabled'];
+                    $isRangeForced = (bool) $cacheInformations['content']['range_forced'];
+                }
+            } else {
                 $cacheExists = false;
             }
         }
 
-        $isRangeForced = false;
-        if ($cacheExists === false || $cachestorage->isExpired((string) $productPrice) === true) {
+        if ($cacheExists === false) {
             $maturities = $this->getAllMaturities($productPrice, $isRangeEnabled);
 
             if (count($maturities) > 5 && $isRangeEnabled === false) {
@@ -142,6 +163,10 @@ class ProductService
             }
 
             if ($this->isApiCallNeeded($configMaturities, $productPrice) === false) {
+                return $this->noOffers();
+            }
+
+            if ($this->isOffersCallAllowedFor($selectedHook) === false) {
                 return $this->noOffers();
             }
 
@@ -195,9 +220,11 @@ class ProductService
                 $offers[] = $rangeOffers[count($rangeOffers) - 1];
             }
 
-            $cachestorage->set((string) $this->context->language->id . '_' . $productPrice, [
+            $cachestorage->set($cacheKey, [
                 'offers' => $offers,
                 'ranges' => $rangeOffers,
+                'range_enabled' => $isRangeEnabled,
+                'range_forced' => $isRangeForced,
             ]);
         }
 
@@ -251,8 +278,78 @@ class ProductService
         return [
             'template' => $this->module->fetch($template),
             'offers' => $offers,
+            'range_offers' => $rangeOffers,
             'selectedOffer' => $selectedOffer,
         ];
+    }
+
+    /**
+     * Cap of the widget GetPaymentOptions calls per minute and per shop (SEC-06): the widget endpoint is public,
+     * and this protects the merchant's Younited rate limit whatever the caller IP (an IP is not an identity, SEC-05).
+     * Over the cap, no widget offers are shown until the next minute; amounts already cached are still served.
+     * The checkout (CHECKOUT_HOOK) is not counted nor capped: it needs a cart with an address, and its amounts
+     * are cached like the others.
+     *
+     * @param string $selectedHook
+     *
+     * @return bool
+     */
+    protected function isOffersCallAllowedFor($selectedHook)
+    {
+        // The checkout is never capped: an anonymous visitor reaching the widget cap must not remove
+        // Younited Pay from the checkout of the other customers (SEC-06)
+        if ($selectedHook === self::CHECKOUT_HOOK) {
+            return true;
+        }
+
+        return $this->isOffersCallAllowed();
+    }
+
+    /**
+     * Same bound everywhere the widget reads a quantity from the request (SEC-06)
+     *
+     * @param int $qty
+     *
+     * @return bool
+     */
+    public static function isWidgetQuantityAllowed($qty)
+    {
+        return (int) $qty >= 1 && (int) $qty <= self::MAX_WIDGET_QUANTITY;
+    }
+
+    /**
+     * Counter of the widget calls of the current minute, per shop (one cache file)
+     *
+     * @return bool
+     */
+    protected function isOffersCallAllowed()
+    {
+        $cachestorage = new CacheYounited();
+        // One counter file per shop, holding the current minute
+        $counterKey = 'offers_calls_' . (int) $this->context->shop->id;
+        $minute = date('YmdHi');
+        $counter = $cachestorage->get($counterKey);
+        $calls = isset($counter['content']['minute'], $counter['content']['calls']) && $counter['content']['minute'] === $minute
+            ? (int) $counter['content']['calls']
+            : 0;
+
+        if ($calls >= self::MAX_OFFERS_CALLS_PER_MINUTE) {
+            if ($calls === self::MAX_OFFERS_CALLS_PER_MINUTE) {
+                $this->loggerservice->addLog(
+                    'Offers calls limit reached (' . self::MAX_OFFERS_CALLS_PER_MINUTE . ' per minute): widget hidden until next minute',
+                    'GetPaymentOptions',
+                    'error',
+                    $this
+                );
+                $cachestorage->set($counterKey, ['minute' => $minute, 'calls' => $calls + 1]);
+            }
+
+            return false;
+        }
+
+        $cachestorage->set($counterKey, ['minute' => $minute, 'calls' => $calls + 1]);
+
+        return true;
     }
 
     protected function noOffers()
@@ -285,6 +382,7 @@ class ProductService
         return [
             'template' => $this->module->fetch('module:younitedpay/views/templates/front/credit_propositions.tpl'),
             'offers' => [],
+            'range_offers' => [],
         ];
     }
 
@@ -381,6 +479,40 @@ class ProductService
         }
 
         return $data;
+    }
+
+    /**
+     * Find, among the offers proposed at checkout for this amount, the one asked by the customer.
+     * Offers come from the API filtered by the merchant configuration (maturities, loan / split payment),
+     * exactly as the payment option shows them (HookPayment).
+     *
+     * @param float $amount Cart total
+     * @param int $idLang Language used to select the country credentials
+     * @param int $maturity Maturity sent by the payment option (an offer with down payment counts one more)
+     * @param string $type PersonalLoan | SplitPayment
+     * @param bool $withDownPayment
+     *
+     * @return array|null The offer, or null if no proposed offer matches
+     */
+    public function findCheckoutOffer($amount, $idLang, $maturity, $type, $withDownPayment)
+    {
+        $bestPrice = $this->getBestPrice($amount, self::CHECKOUT_HOOK, $idLang);
+        $offers = array_merge(
+            isset($bestPrice['offers']) ? $bestPrice['offers'] : [],
+            isset($bestPrice['range_offers']) ? $bestPrice['range_offers'] : []
+        );
+
+        foreach ($offers as $offer) {
+            $offerHasDownPayment = (float) $offer['down_payment_amount'] > 0;
+            if ((int) $offer['maturity'] === (int) $maturity
+                && (string) $offer['type'] === (string) $type
+                && $offerHasDownPayment === (bool) $withDownPayment
+            ) {
+                return $offer;
+            }
+        }
+
+        return null;
     }
 
     public function getAllMaturities($productPrice, $isRangeEnabled)

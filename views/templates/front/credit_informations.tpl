@@ -221,7 +221,7 @@
       younitedpay.minInstall = {$min_install|escape:'htmlall':'UTF-8'};
       younitedpay.maxInstall = {$max_install|escape:'htmlall':'UTF-8'};
       {if isset($yperror)}
-      younitedpay.url_payment = "{$credit_link|escape:'htmlall':'UTF-8'}";
+      younitedpay.url_payment = "{$credit_link|escape:'javascript':'UTF-8'}";
       {/if}
       {if isset($offers[$selected_offer].installment[0].dueDate)}
          document.addEventListener("DOMContentLoaded", (event) => {

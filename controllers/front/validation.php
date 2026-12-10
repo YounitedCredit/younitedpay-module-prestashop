@@ -39,6 +39,29 @@ class YounitedpayValidationModuleFrontController extends ModuleFrontController
     /** @var LoggerService */
     private $loggerService;
 
+    /**
+     * Customer of the visitor's cookie (0 when anonymous). Read before PaymentModule::validateOrder(),
+     * which replaces the context customer with the cart's customer.
+     *
+     * @var int
+     */
+    protected $visitorCustomerId = 0;
+
+    /**
+     * Why the order was not created (null when created or already existing), for the webhook answer (SEC-12)
+     *
+     * @var string|null
+     */
+    private $orderError = null;
+
+    /**
+     * True when the failure may succeed on a later attempt (API, lock, order creation): the webhook answers
+     * non-2xx so that Younited sends it again
+     *
+     * @var bool
+     */
+    private $orderErrorTransient = false;
+
     /** Prevent init content from Front Controller (case cart created by webhook) */
     public function init()
     {
@@ -58,6 +81,7 @@ class YounitedpayValidationModuleFrontController extends ModuleFrontController
     public function initContent()
     {
         $this->loggerService = ServiceContainer::getInstance()->get(LoggerService::class);
+        $this->visitorCustomerId = (int) Context::getContext()->customer->id;
 
         $idCartYounited = (int) Tools::getValue('id_cart');
 
@@ -68,7 +92,7 @@ class YounitedpayValidationModuleFrontController extends ModuleFrontController
 
         $younitedPayment = $paymentService->getApiPaymentById($younitedContract->payment_id, $idCartYounited);
 
-        $younitedPaymentStatus = $younitedPayment['status'] ?? '';
+        $younitedPaymentStatus = isset($younitedPayment['status']) ? $younitedPayment['status'] : '';
         $processType = 'Order created with success';
 
         if (isset($younitedPayment['amount']) && in_array($younitedPaymentStatus, [self::PAYMENT_STATUS_ACCEPTED, self::PAYMENT_STATUS_EXECUTED])) {
@@ -91,10 +115,42 @@ class YounitedpayValidationModuleFrontController extends ModuleFrontController
             );
         }
         if (Tools::getValue('granted') !== false) {
-            return '200 - ' . $processType;
+            return $this->getWebhookAnswer($younitedPaymentStatus, $processType);
         }
 
         $this->redirectWithNotifications($redirectUrl);
+    }
+
+    /**
+     * Answer to the notification controller (server-side call): starts with the HTTP code it must send
+     *
+     * @param string $paymentStatus
+     * @param string $processType
+     *
+     * @return string
+     */
+    private function getWebhookAnswer($paymentStatus, $processType)
+    {
+        if ($paymentStatus === '') {
+            // The payment could not be read from the API: try again later
+            return '503 - Payment not readable, order not created';
+        }
+
+        if ($this->orderError !== null) {
+            return ($this->orderErrorTransient === true ? '503' : '200') . ' - Order not created: ' . $this->orderError;
+        }
+
+        return '200 - ' . $processType;
+    }
+
+    /**
+     * @param string $reason
+     * @param bool $transient
+     */
+    private function setOrderError($reason, $transient = false)
+    {
+        $this->orderError = $reason;
+        $this->orderErrorTransient = $transient;
     }
 
     private function processPendingPayment()
@@ -165,6 +221,7 @@ class YounitedpayValidationModuleFrontController extends ModuleFrontController
                 ]),
                 'Error comparing cart while payment'
             );
+            $this->setOrderError('cart not valid');
 
             return $orderUrl;
         }
@@ -179,22 +236,13 @@ class YounitedpayValidationModuleFrontController extends ModuleFrontController
                 ]),
                 'Error loading Customer'
             );
+            $this->setOrderError('customer not valid');
 
             return $orderUrl;
         }
 
         if ($cart->orderExists()) {
-            return $this->context->link->getPageLink(
-                'order-confirmation',
-                null,
-                null,
-                [
-                    'id_cart' => $cart->id,
-                    'id_module' => $this->module->id,
-                    'id_order' => $this->module->currentOrder,
-                    'key' => $customer->secure_key,
-                ]
-            );
+            return $this->getOrderConfirmationUrl($cart, $customer, $orderUrl);
         }
 
         parent::init();
@@ -206,6 +254,16 @@ class YounitedpayValidationModuleFrontController extends ModuleFrontController
                 'Impossible to retrieve amount of payment done on Younited Pay',
                 'Error Payment amount'
             );
+            $this->setOrderError('payment amount not readable', true);
+
+            return $orderUrl;
+        }
+
+        // The API amount is in EUR: a cart switched to another currency must not be compared with it
+        if ($paymentService->isCurrencyAllowed($cart) === false) {
+            $this->errors[] = $this->l('Not available in this currency (only EUR)', 'validation');
+            $paymentService->logError('Cart ' . (int) $cart->id . ' is not in an allowed currency', 'Error Cart currency');
+            $this->setOrderError('currency not allowed');
 
             return $orderUrl;
         }
@@ -224,6 +282,7 @@ class YounitedpayValidationModuleFrontController extends ModuleFrontController
                 'The amount of the contract is different than the total of the cart',
                 'Error Cart amount'
             );
+            $this->setOrderError('amount different from the cart total');
 
             return $orderUrl;
         }
@@ -255,17 +314,7 @@ class YounitedpayValidationModuleFrontController extends ModuleFrontController
         }
 
         if ($orderCreated === true) {
-            return $this->context->link->getPageLink(
-                'order-confirmation',
-                null,
-                null,
-                [
-                    'id_cart' => $cart->id,
-                    'id_module' => $this->module->id,
-                    'id_order' => $this->module->currentOrder,
-                    'key' => $customer->secure_key,
-                ]
-            );
+            return $this->getOrderConfirmationUrl($cart, $customer, $orderUrl);
         }
 
         $this->errors[] = $this->l('Error while creating Order. Please try again.', 'validation');
@@ -278,8 +327,43 @@ class YounitedpayValidationModuleFrontController extends ModuleFrontController
             ]),
             'Error while creating order'
         );
+        $this->setOrderError('order creation failed', true);
 
         return $orderUrl;
+    }
+
+    /**
+     * The confirmation link carries the customer's secure_key: only the cart owner receives it,
+     * anyone else is sent back to the order step 1 without it (SEC-03)
+     *
+     * @param Cart $cart
+     * @param Customer $customer
+     * @param string $orderUrl
+     *
+     * @return string
+     */
+    protected function getOrderConfirmationUrl($cart, $customer, $orderUrl)
+    {
+        if ($this->visitorCustomerId <= 0 || $this->visitorCustomerId !== (int) $cart->id_customer) {
+            // Server-side call from `notification` (granted): no visitor and the URL is not sent
+            if (Tools::getValue('granted') === false) {
+                $this->log('Redirect to order', 'Cart ' . (int) $cart->id . ' does not belong to the visitor, no confirmation link');
+            }
+
+            return $orderUrl;
+        }
+
+        return $this->context->link->getPageLink(
+            'order-confirmation',
+            null,
+            null,
+            [
+                'id_cart' => $cart->id,
+                'id_module' => $this->module->id,
+                'id_order' => $this->module->currentOrder,
+                'key' => $customer->secure_key,
+            ]
+        );
     }
 
     private function log($title, $info)

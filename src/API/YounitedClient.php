@@ -85,9 +85,19 @@ class YounitedClient
     {
         $this->clientId = $testCredentials['client_id'];
         $this->clientSecret = $testCredentials['client_secret'];
-        $this->shopCode = $testCredentials['shop_code'] ?? '';
+        $this->shopCode = isset($testCredentials['shop_code']) ? $testCredentials['shop_code'] : '';
         $this->isProductionMode = $testCredentials['production_mode'];
         $this->webHookSecret = $testCredentials['webhook_secret'];
+    }
+
+    /**
+     * @return string
+     */
+    private function getModuleVersion()
+    {
+        $version = (new Younitedpay())->version;
+
+        return $version !== null ? $version : 'unknown';
     }
 
     public function isCrendentialsSet()
@@ -121,7 +131,7 @@ class YounitedClient
             if ($this->isTestUnit === false) {
                 $additionnalHeaders = [
                     'cms_version' => 'PrestaShop ' . (defined('_PS_VERSION_') ? _PS_VERSION_ : 'unknown'),
-                    'cms_version_module' => (new Younitedpay())->version ?? 'unknown',
+                    'cms_version_module' => $this->getModuleVersion(),
                 ];
             }
 
@@ -186,13 +196,16 @@ class YounitedClient
 
         if ($cacheExists === true) {
             $cacheInformations = $cacheStorage->get('token_api_' . $this->clientId);
-            $token = $cacheInformations['content']['token'];
+            if (isset($cacheInformations['content']['token'], $cacheInformations['content']['expiresat']) === false) {
+                return;
+            }
+            $token = (string) $cacheInformations['content']['token'];
             $tokenLog = substr($token, 0, 5) . '*****' . substr($token, -5, 5);
             $this->apiLogger->log($this, 'token exists in cache: ' . $tokenLog, 'Info');
-            /** @var \DateTimeInterface $expireAt */
-            $expireAt = $cacheInformations['content']['expiresat'];
-            if (empty($expireAt) === false) {
-                $client->setTokenCache($token, $expireAt->getTimestamp());
+            // Expiration stored as a Unix timestamp (JSON cache)
+            $expireAt = (int) $cacheInformations['content']['expiresat'];
+            if ($expireAt > 0) {
+                $client->setTokenCache($token, $expireAt);
             }
         }
     }
@@ -210,9 +223,10 @@ class YounitedClient
         /** @var RegistryItem $cacheTokenItem */
         $cacheTokenItem = $cache->getItem('token');
 
+        $expiredDate = $cacheTokenItem->getExpiredDate();
         $cacheStorage->set('token_api_' . $this->clientId, [
             'token' => $cacheTokenItem->get(),
-            'expiresat' => $cacheTokenItem->getExpiredDate(),
+            'expiresat' => $expiredDate instanceof \DateTimeInterface ? $expiredDate->getTimestamp() : 0,
         ]);
 
         $cache = Registry::getInstance();

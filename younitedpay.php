@@ -255,6 +255,9 @@ class Younitedpay extends PaymentModule implements WidgetInterface
 
     const IS_FILE_LOGGER_ACTIVE = 'YOUNITEDPAY_IS_FILE_LOGGER_ACTIVE';
 
+    /** Full offers responses in the log files (back-office option only, never a request parameter: SEC-04) */
+    const FULL_OFFERS_LOGS = 'YOUNITEDPAY_FULL_OFFERS_LOGS';
+
     const SHOW_RANGE_OFFERS = 'YOUNITEDPAY_SHOW_RANGE_OFFERS';
 
     const SHOW_SPLIT_PAYMENT = 'YOUNITEDPAY_SHOW_SPLIT_PAYMENT';
@@ -289,6 +292,25 @@ class Younitedpay extends PaymentModule implements WidgetInterface
         'FR',
         'IT',
     ];
+
+    /** Webhook secrets known by anyone (placeholder literals): never usable as a secret (SEC-07, SEC-23) */
+    const KNOWN_WEBHOOK_SECRETS = [
+        'webhook_secret',
+    ];
+
+    /**
+     * A webhook secret can only be used to verify signatures if it is set and not publicly known
+     *
+     * @param mixed $secret
+     *
+     * @return bool
+     */
+    public static function isWebhookSecretUsable($secret)
+    {
+        return is_string($secret) === true
+            && trim($secret) !== ''
+            && in_array($secret, self::KNOWN_WEBHOOK_SECRETS, true) === false;
+    }
 
     public function __construct()
     {
@@ -333,6 +355,7 @@ class Younitedpay extends PaymentModule implements WidgetInterface
         Configuration::updateGlobalValue(self::ORDER_STATE_DELIVERED, json_encode([$orderDelivered]));
         Configuration::updateGlobalValue(self::FRONT_HOOK, 'disabled');
         Configuration::updateGlobalValue(self::IS_FILE_LOGGER_ACTIVE, false);
+        Configuration::updateGlobalValue(self::FULL_OFFERS_LOGS, false);
 
         $moduleInitialiser = new ModuleInitialiser();
         $moduleInitialiser->addIndexes();
