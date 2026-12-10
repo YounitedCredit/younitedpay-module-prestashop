@@ -102,9 +102,10 @@
                                 {l s='Client Secret' mod='younitedpay'}
                             </label>
                             <div class="col-lg-4 align-item-center">
-                                <input type="text" class="form-control"
-                                       placeholder="{l s='Fill in your Client secret' mod='younitedpay'}" id="client_secret_{$available_country|escape:'htmlall':'UTF-8'}"
-                                       name="client_secret_{$available_country|escape:'htmlall':'UTF-8'}" value="{$configuration.client_secret[$available_country|escape:'htmlall':'UTF-8']|escape:'htmlall':'UTF-8'}" />
+                                {* Write-only: the stored secret is never sent to the browser, a blank field keeps it (SEC-22) *}
+                                <input type="password" class="form-control" autocomplete="new-password"
+                                       placeholder="{if $configuration.client_secret_set[$available_country]}{l s='Configured - leave blank to keep the current value' mod='younitedpay'}{else}{l s='Fill in your Client secret' mod='younitedpay'}{/if}" id="client_secret_{$available_country|escape:'htmlall':'UTF-8'}"
+                                       name="client_secret_{$available_country|escape:'htmlall':'UTF-8'}" value="" />
                                 <small class="form-text">
                                     {l s='This information is located in your dashboard: \'Settings\' > \'General settings\'' mod='younitedpay'}
                                 </small>
@@ -139,9 +140,10 @@
                                 {l s='WebHook Secret' mod='younitedpay'}
                             </label>
                             <div class="col-lg-4 align-item-center">
-                                <input type="text" class="form-control"
-                                       placeholder="{l s='Fill in your WebHook Secret' mod='younitedpay'}" id="webhook_secret_{$available_country|escape:'htmlall':'UTF-8'}"
-                                       name="webhook_secret_{$available_country|escape:'htmlall':'UTF-8'}" value="{$configuration.webhook_secret[$available_country|escape:'htmlall':'UTF-8']|escape:'htmlall':'UTF-8'}" />
+                                {* Write-only: the stored secret is never sent to the browser, a blank field keeps it (SEC-22) *}
+                                <input type="password" class="form-control" autocomplete="new-password"
+                                       placeholder="{if $configuration.webhook_secret_set[$available_country]}{l s='Configured - leave blank to keep the current value' mod='younitedpay'}{else}{l s='Fill in your WebHook Secret' mod='younitedpay'}{/if}" id="webhook_secret_{$available_country|escape:'htmlall':'UTF-8'}"
+                                       name="webhook_secret_{$available_country|escape:'htmlall':'UTF-8'}" value="" />
                                 <small class="form-text">
                                     {l s='This information is located in your dashboard: \'Settings\' > \'General settings\'' mod='younitedpay'}
                                 </small>
@@ -165,9 +167,10 @@
                                 {l s='Client Secret' mod='younitedpay'}
                             </label>
                             <div class="col-lg-4 align-item-center">
-                                <input type="text" class="form-control"
-                                       placeholder="{l s='Fill in your Client secret' mod='younitedpay'}" id="client_secret_production_{$available_country|escape:'htmlall':'UTF-8'}"
-                                       name="client_secret_production_{$available_country|escape:'htmlall':'UTF-8'}" value="{$configuration.client_secret_production[$available_country|escape:'htmlall':'UTF-8']|escape:'htmlall':'UTF-8'}" />
+                                {* Write-only: the stored secret is never sent to the browser, a blank field keeps it (SEC-22) *}
+                                <input type="password" class="form-control" autocomplete="new-password"
+                                       placeholder="{if $configuration.client_secret_production_set[$available_country]}{l s='Configured - leave blank to keep the current value' mod='younitedpay'}{else}{l s='Fill in your Client secret' mod='younitedpay'}{/if}" id="client_secret_production_{$available_country|escape:'htmlall':'UTF-8'}"
+                                       name="client_secret_production_{$available_country|escape:'htmlall':'UTF-8'}" value="" />
                                 <small class="form-text">
                                     {l s='This information is located in your dashboard: \'Settings\' > \'General settings\'' mod='younitedpay'}
                                 </small>
@@ -202,9 +205,10 @@
                                 {l s='WebHook Secret' mod='younitedpay'}
                             </label>
                             <div class="col-lg-4 align-item-center">
-                                <input type="text" class="form-control"
-                                       placeholder="{l s='Fill in your WebHook Secret' mod='younitedpay'}" id="webhook_secret_production_{$available_country|escape:'htmlall':'UTF-8'}"
-                                       name="webhook_secret_production_{$available_country|escape:'htmlall':'UTF-8'}" value="{$configuration.webhook_secret_production[$available_country]|escape:'htmlall':'UTF-8'}" />
+                                {* Write-only: the stored secret is never sent to the browser, a blank field keeps it (SEC-22) *}
+                                <input type="password" class="form-control" autocomplete="new-password"
+                                       placeholder="{if $configuration.webhook_secret_production_set[$available_country]}{l s='Configured - leave blank to keep the current value' mod='younitedpay'}{else}{l s='Fill in your WebHook Secret' mod='younitedpay'}{/if}" id="webhook_secret_production_{$available_country|escape:'htmlall':'UTF-8'}"
+                                       name="webhook_secret_production_{$available_country|escape:'htmlall':'UTF-8'}" value="" />
                                 <small class="form-text">
                                     {l s='This information is located in your dashboard: \'Settings\' > \'General settings\'' mod='younitedpay'}
                                 </small>

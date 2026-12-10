@@ -25,6 +25,7 @@ use YounitedpayAddon\Entity\YounitedPayContract;
 use YounitedpayAddon\Service\OrderService;
 use YounitedpayAddon\Service\PaymentService;
 use YounitedpayAddon\Utils\ServiceContainer;
+use YounitedpayAddon\Utils\ToolsYounited;
 use YounitedpayClasslib\Utils\Translate\TranslateTrait;
 
 class AdminYounitedpayContractsController extends ModuleAdminController
@@ -108,6 +109,56 @@ class AdminYounitedpayContractsController extends ModuleAdminController
         }
     }
 
+    /**
+     * "Update Order reference" changes the payment at Younited (and executes a split payment): POST only,
+     * with a token dedicated to this employee and this contract (SEC-26). renderView() stays read-only.
+     */
+    public function postProcess()
+    {
+        if (Tools::isSubmit('submitUpdateMerchantReference') === true) {
+            $this->processUpdateMerchantReference();
+        }
+
+        return parent::postProcess();
+    }
+
+    protected function processUpdateMerchantReference()
+    {
+        $idContract = (int) Tools::getValue('id_younitedpay_contract');
+        $isPost = isset($_SERVER['REQUEST_METHOD']) && strtoupper($_SERVER['REQUEST_METHOD']) === 'POST';
+        $token = (string) Tools::getValue('younited_reference_token');
+        if ($isPost === false || hash_equals($this->getUpdateReferenceToken($idContract), $token) === false) {
+            $this->errors[] = $this->l('Invalid request: use the "Update Order reference" button of the contract.');
+
+            return;
+        }
+
+        $younitedContract = new YounitedPayContract($idContract);
+        $order = new Order((int) $younitedContract->id_order);
+        if (Validate::isLoadedObject($younitedContract) === false || Validate::isLoadedObject($order) === false) {
+            $this->warnings[] = $this->l('Error: Order linked to this contract not found.');
+
+            return;
+        }
+
+        /** @var PaymentService $paymentService */
+        $paymentService = ServiceContainer::getInstance()->get(PaymentService::class);
+        $paymentService->updateMerchantReference($younitedContract, $order);
+        $this->confirmations[] = $this->l('Order reference updated on Younited Pay Dashboard.');
+    }
+
+    /**
+     * @param int $idContract
+     *
+     * @return string Token bound to the employee and the contract
+     */
+    protected function getUpdateReferenceToken($idContract)
+    {
+        return ToolsYounited::hash(
+            'younitedpay-update-reference|' . (int) $this->context->employee->id . '|' . (int) $idContract
+        );
+    }
+
     public function renderView()
     {
         parent::renderView();
@@ -116,28 +167,20 @@ class AdminYounitedpayContractsController extends ModuleAdminController
         /** @var PaymentService $paymentService */
         $paymentService = ServiceContainer::getInstance()->get(PaymentService::class);
 
-        if (Tools::getValue('paymentId') !== false) {
-            $order = new Order((int) $younitedContract->id_order);
-            if (Validate::isLoadedObject($order) === true) {
-                $paymentService->updateMerchantReference($younitedContract, $order);
-                \Context::getContext()->controller->confirmations[] = $this->l('Order reference updated on Younited Pay Dashboard.');
-            } else {
-                \Context::getContext()->controller->warnings[] = $this->l('Error: Order linked to this contract not found.');
-            }
-        }
-
         $api = $paymentService->getApiPaymentById($younitedContract->payment_id, $younitedContract->id_cart);
 
         /** @var OrderService $orderservice */
         $orderservice = ServiceContainer::getInstance()->get(OrderService::class);
         $this->context->smarty->assign($orderservice->getContractInformations($younitedContract));
         $updateReferenceUrl = '';
+        $updateReferenceToken = '';
         if ($api !== false && strpos($api['merchantReference'], '-') === false && (int) $younitedContract->id_order > 0) {
+            // Target of a POST form (no side effect on GET)
             $updateReferenceUrl = \Context::getContext()->link->getAdminLink('AdminYounitedpayContracts', true, [], [
                 'id_younitedpay_contract' => $younitedContract->id_younitedpay_contract,
-                'paymentId' => $younitedContract->payment_id,
                 'viewyounitedpay_contract' => '',
             ]);
+            $updateReferenceToken = $this->getUpdateReferenceToken((int) $younitedContract->id_younitedpay_contract);
         }
 
         $younitedContract->type = $this->displayType($younitedContract->type, null);
@@ -147,6 +190,8 @@ class AdminYounitedpayContractsController extends ModuleAdminController
             'contract' => json_encode($younitedContract, JSON_PRETTY_PRINT),
             'api' => json_encode($api, JSON_PRETTY_PRINT),
             'update_reference_url' => $updateReferenceUrl,
+            'update_reference_token' => $updateReferenceToken,
+            'id_younitedpay_contract' => (int) $younitedContract->id_younitedpay_contract,
             'contracts_url' => \Context::getContext()->link->getAdminLink('AdminYounitedpayContracts'),
         ]);
 

@@ -56,6 +56,14 @@ class OrderService
     /** @var YounitedClient */
     protected $client;
 
+    /**
+     * True while an order state is changed because of a Younited notification (webhook): the change
+     * only mirrors what already happened at Younited, so nothing must be sent back to the API
+     *
+     * @var bool
+     */
+    private static $syncFromYounited = false;
+
     public function __construct(
         LoggerService $loggerservice,
         PaymentRepository $paymentrepository,
@@ -65,6 +73,22 @@ class OrderService
         $this->paymentrepository = $paymentrepository;
         $this->loggerservice = $loggerservice;
         $this->context = \Context::getContext();
+    }
+
+    /**
+     * @param bool $syncFromYounited
+     */
+    public static function setSyncFromYounited($syncFromYounited)
+    {
+        self::$syncFromYounited = (bool) $syncFromYounited;
+    }
+
+    /**
+     * @return bool
+     */
+    public static function isSyncFromYounited()
+    {
+        return self::$syncFromYounited;
     }
 
     /**
@@ -131,8 +155,12 @@ class OrderService
     {
         /** @var YounitedPayContract $younitedContract */
         $younitedContract = $this->paymentrepository->getContractByOrder($idOrder);
-        if ($refContract === '') {
-            $refContract = $younitedContract->id_external_younitedpay_contract;
+
+        // Flags are hydrated as strings ("0" / "1"): cast before comparing (SEC-14)
+        if ((bool) $younitedContract->is_canceled === true) {
+            $this->logAlreadyDone('cancel contract', $idOrder);
+
+            return true;
         }
 
         $clientBuildReturn = $this->buildClient($younitedContract->country_code, $idShop);
@@ -140,17 +168,17 @@ class OrderService
             return true;
         }
 
-        if ($younitedContract->is_canceled === true) {
-            return true;
-        }
-
-        $this->paymentrepository->cancelContract($younitedContract->id_order);
         $body = (new CancelPayment())
                 ->setId($younitedContract->payment_id);
 
         $request = new CancelPaymentRequest();
 
-        $this->sendRequest($body, $request, 'cancel contract', $younitedContract->payment_id);
+        $response = $this->sendRequest($body, $request, 'cancel contract', $younitedContract->payment_id);
+
+        // Recorded only once Younited accepted it, so that a failed call can be sent again
+        if (isset($response['success']) && $response['success'] === true) {
+            $this->paymentrepository->cancelContract($younitedContract->id_order);
+        }
 
         return true;
     }
@@ -162,6 +190,8 @@ class OrderService
      * @param int $idShop
      * @param string $refContract
      * @param float $amountWithdraw
+     *
+     * @return bool False when no refund can be sent: the payment is not executed or is cancelled
      */
     public function withdrawnContract($idOrder, $idShop, $refContract, $amountWithdraw)
     {
@@ -171,26 +201,77 @@ class OrderService
             $refContract = $younitedContract->id_external_younitedpay_contract;
         }
 
+        // Younited refunds only an executed payment: before that, the order is cancelled, not refunded (SEC-16)
+        if (self::isRefundableContract($younitedContract) === false) {
+            $this->loggerservice->addLog(
+                'No refund sent: the payment is not executed (contract not activated) or is cancelled',
+                'Order ' . $idOrder,
+                'error',
+                $this
+            );
+
+            return false;
+        }
+
+        // Several partial refunds are legitimate: the guard is the amount left to refund, not is_withdrawn (SEC-14)
+        $alreadyWithdrawn = round((float) $younitedContract->withdrawn_amount, 2);
+        $refundable = round($this->getRefundableTotal($idOrder) - $alreadyWithdrawn, 2);
+        if ($refundable <= 0) {
+            $this->logAlreadyDone('withdraw contract', $idOrder);
+
+            return true;
+        }
+
+        $amount = round((float) $amountWithdraw, 2);
+        if ($amount <= 0) {
+            $this->loggerservice->addLog(
+                'No refund sent: amount to refund is ' . $amount,
+                'Order ' . $idOrder,
+                'info',
+                $this
+            );
+
+            return true;
+        }
+
+        if ($amount > $refundable) {
+            $this->loggerservice->addLog(
+                sprintf('Refund of %s capped to %s (already refunded: %s)', $amount, $refundable, $alreadyWithdrawn),
+                'Order ' . $idOrder,
+                'info',
+                $this
+            );
+            $amount = $refundable;
+        }
+
         $clientBuildReturn = $this->buildClient($younitedContract->country_code, $idShop);
         if ($clientBuildReturn['success'] !== true) {
             return true;
         }
 
-        if ($younitedContract->is_withdrawn === true) {
-            return true;
-        }
-
-        $this->paymentrepository->setWithdrawnAmount($idOrder, $amountWithdraw);
-        $this->paymentrepository->withdrawnContract($younitedContract->id_order);
+        // Same refund (same amount after the same refunded total) = same key, so a replay is not refunded twice
+        $idempotencyKey = sprintf(
+            '%s-%s-%d-%d',
+            $younitedContract->id_cart,
+            $refContract,
+            (int) round($alreadyWithdrawn * 100),
+            (int) round($amount * 100)
+        );
 
         $body = (new RefundPayment())
                 ->setPaymentId($younitedContract->payment_id)
-                ->setAmount((float) \Tools::ps_round($amountWithdraw, 2))
-                ->setIdempotencyKey($younitedContract->id_cart . '-' . $refContract . '-' . date('Ymdhi'));
+                ->setAmount((float) $amount)
+                ->setIdempotencyKey($idempotencyKey);
 
         $request = new RefundPaymentRequest();
 
-        $this->sendRequest($body, $request, 'withdraw contract', $younitedContract->payment_id);
+        $response = $this->sendRequest($body, $request, 'withdraw contract', $younitedContract->payment_id);
+
+        // Recorded only once Younited accepted it, so that a failed call can be sent again
+        if (isset($response['success']) && $response['success'] === true) {
+            $this->paymentrepository->addWithdrawnAmount($idOrder, $amount);
+            $this->paymentrepository->withdrawnContract($younitedContract->id_order);
+        }
 
         return true;
     }
@@ -219,6 +300,38 @@ class OrderService
         $younitedContract = $this->paymentrepository->getContractByCart($idCart);
 
         return $this->paymentrepository->cancelContract($younitedContract->id_order);
+    }
+
+    /**
+     * Total that can be refunded on the order: what was paid
+     *
+     * @param int $idOrder
+     *
+     * @return float
+     */
+    protected function getRefundableTotal($idOrder)
+    {
+        $order = new \Order((int) $idOrder);
+        $totalPaid = (float) $order->getTotalPaid();
+        if ($totalPaid <= 0) {
+            $totalPaid = (float) $order->total_paid_tax_incl;
+        }
+
+        return round($totalPaid, 2);
+    }
+
+    /**
+     * @param string $action
+     * @param int $idOrder
+     */
+    protected function logAlreadyDone($action, $idOrder)
+    {
+        $this->loggerservice->addLog(
+            'Nothing sent to Younited: ' . $action . ' already done',
+            'Order ' . $idOrder,
+            'info',
+            $this
+        );
     }
 
     /**
@@ -281,26 +394,47 @@ class OrderService
     }
 
     /**
-     * Activate the contract - Update the database and make a request to the API
+     * Activate the contract (capture: ExecutePayment) - Update the database and make a request to the API.
+     * Every capture goes through here (automatic split payment, "delivered" order states): it is sent only for a
+     * paid order (SEC-16)
      *
      * @param int $idOrder
      * @param int $idShop
+     *
+     * @return bool False when the capture was refused because the order is not paid
      */
     public function activateOrder($idOrder, $idShop)
     {
         /** @var YounitedPayContract younitedContract */
         $younitedContract = $this->paymentrepository->getContractByOrder($idOrder);
 
-        if ($younitedContract->is_activated === true) {
+        // Flags are hydrated as strings ("0" / "1"): cast before comparing (SEC-14)
+        if ((bool) $younitedContract->is_activated === true) {
+            $this->logAlreadyDone('activate order', $idOrder);
+
             return true;
+        }
+
+        $order = $this->loadOrder($idOrder);
+        if (self::isPaidOrder($order) === false) {
+            $this->loggerservice->addLog(
+                sprintf(
+                    'No capture for order N°%d: order state %d (not paid) - check the order, then activate it manually',
+                    (int) $idOrder,
+                    (int) $order->current_state
+                ),
+                'Order ' . (int) $idOrder,
+                'error',
+                $this
+            );
+
+            return false;
         }
 
         $clientBuildReturn = $this->buildClient($younitedContract->country_code, $idShop);
         if ($clientBuildReturn['success'] !== true) {
             return true;
         }
-
-        $this->paymentrepository->activateContract($idOrder);
 
         $this->loggerservice->addLog(
             'Set payment Id for execution to : ' . $younitedContract->payment_id,
@@ -314,9 +448,70 @@ class OrderService
 
         $request = new ExecutePaymentRequest();
 
-        $this->sendRequest($body, $request->setModel($body), 'activate order', $younitedContract->payment_id);
+        $response = $this->sendRequest($body, $request->setModel($body), 'activate order', $younitedContract->payment_id);
+
+        // Recorded only once Younited accepted it, so that a failed call can be sent again
+        if (isset($response['success']) && $response['success'] === true) {
+            $this->paymentrepository->activateContract($idOrder);
+        }
 
         return true;
+    }
+
+    /**
+     * Whether Younited can refund the payment of this contract: only once it is executed (activated), and as
+     * long as it is not cancelled. A refunded contract was executed: PaymentRepository::withdrawnContract()
+     * replaces is_activated by is_withdrawn, and a next partial refund is still allowed (SEC-16).
+     *
+     * @param YounitedPayContract|object|null $younitedContract
+     *
+     * @return bool
+     */
+    public static function isRefundableContract($younitedContract)
+    {
+        if (is_object($younitedContract) === false) {
+            return false;
+        }
+
+        // Flags are hydrated as strings ("0" / "1"): cast before comparing (SEC-14)
+        if ((bool) $younitedContract->is_canceled === true) {
+            return false;
+        }
+
+        return (bool) $younitedContract->is_activated === true || (bool) $younitedContract->is_withdrawn === true;
+    }
+
+    /**
+     * A capture is only sent for a paid order. Do not decide from a list of states to exclude: PrestaShop has
+     * several unpaid states (PS_OS_ERROR, PS_OS_OUTOFSTOCK_UNPAID...) (SEC-16)
+     *
+     * @param \Order $order Order read again from the database
+     *
+     * @return bool
+     */
+    public static function isPaidOrder($order)
+    {
+        if ((int) $order->current_state <= 0) {
+            return false;
+        }
+        if (method_exists('Order', 'cleanHistoryCache') === true) {
+            // The history may have been read (and cached) before the last state of the order was added
+            \Order::cleanHistoryCache();
+        }
+
+        return (bool) $order->hasBeenPaid();
+    }
+
+    /**
+     * Order read again from the database, with its current state
+     *
+     * @param int $idOrder
+     *
+     * @return \Order
+     */
+    protected function loadOrder($idOrder)
+    {
+        return new \Order((int) $idOrder);
     }
 
     public function renderTemplate(\Order $order)
@@ -424,13 +619,19 @@ class OrderService
      *
      * @param YounitedPayContract $younitedContract
      */
-    private function getPaymentIdFromLegacy(YounitedPayContract &$younitedContract)
+    protected function getPaymentIdFromLegacy(YounitedPayContract &$younitedContract)
     {
         $body = (new GetPaymentId())->setContractReference($younitedContract->id_external_younitedpay_contract);
         $response = $this->sendRequest($body, new GetPaymentIdRequest(), 'GetPaymentIdRequest');
-        if (isset($response['paymentId'])) {
-            $younitedContract->payment_id = $response['paymentId'];
-            $this->paymentrepository->updatePaymentId($younitedContract->id_order, $response['paymentId']);
+
+        // The API data is in $response['response']; a failed call is never read as a payment id (SEC-30)
+        $paymentId = isset($response['success'], $response['response']['paymentId']) && $response['success'] === true
+            ? $response['response']['paymentId']
+            : null;
+
+        if (is_string($paymentId) === true && $paymentId !== '') {
+            $younitedContract->payment_id = $paymentId;
+            $this->paymentrepository->updatePaymentId($younitedContract->id_order, $paymentId);
         } else {
             $younitedContract->payment_id = 'Unknown - Not found';
         }

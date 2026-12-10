@@ -39,6 +39,9 @@ $_MODULE['<{younitedpay}prestashop>adminyounitedpayprocesslogger_5988c28d05527a0
 $_MODULE['<{younitedpay}prestashop>adminyounitedpayprocesslogger_3e6030d8f005e0dd9b29fccdd04ed034'] = 'Le estensioni di file diverse da .log non sono consentite.';
 $_MODULE['<{younitedpay}prestashop>adminyounitedpayprocesslogger_2d3926f917eaca37535d36458cafbb48'] = 'Le directory nei file di log non sono consentite.';
 $_MODULE['<{younitedpay}prestashop>adminyounitedpayprocesslogger_9a351c4de04a6232b7ba89dfcc95d673'] = 'Il file di log non esiste.';
+$_MODULE['<{younitedpay}prestashop>adminyounitedpayprocesslogger_f9fab04c403089959d655a15a4784f41'] = 'Nome del file di log non valido.';
+$_MODULE['<{younitedpay}prestashop>adminyounitedpayprocesslogger_6a8561b5cb2f959c3666d372017b9090'] = 'Registra le risposte complete delle offerte';
+$_MODULE['<{younitedpay}prestashop>adminyounitedpayprocesslogger_e41a2159ce904f5f5e96538b83fd5ab3'] = 'Solo per il supporto: scrive ogni risposta delle offerte nei file di log (file voluminosi)';
 $_MODULE['<{younitedpay}prestashop>validation_bd977e4e0df5b77d0692529a85e7a00f'] = 'Errore durante il pagamento, riprova.';
 $_MODULE['<{younitedpay}prestashop>validation_1b73668f7dfe439c5e2ccd547188da5f'] = 'Hai cancellato il pagamento.';
 $_MODULE['<{younitedpay}prestashop>validation_69c805a66c1d403dcc818c63e45d9a05'] = 'Pagamento rifiutato o si è verificato un errore durante la validazione. Riprova.';
@@ -162,6 +165,7 @@ $_MODULE['<{younitedpay}prestashop>settings-form_14c43997438131eebd56da809fea48a
 $_MODULE['<{younitedpay}prestashop>settings-form_a7e1d0aab1f02d32f29365ca482a5da8'] = 'Esta información se encuentra en su dashboard: \"Ajustes\" > \"Ajustes generales\"';
 $_MODULE['<{younitedpay}prestashop>settings-form_734082edf44417dd19cc65943aa65c36'] = 'Client Secret';
 $_MODULE['<{younitedpay}prestashop>settings-form_04bc0db73d13fc12aad0b6ee165ad606'] = 'Inserisci la tua Client Secret';
+$_MODULE['<{younitedpay}prestashop>settings-form_b3cbff0faac155558bb8905964183f92'] = 'Configurato - lasciare vuoto per mantenere il valore attuale';
 $_MODULE['<{younitedpay}prestashop>settings-form_96bed0c2013700223fac140b33deeb19'] = 'Codice negoziio';
 $_MODULE['<{younitedpay}prestashop>settings-form_cb232450c33f7c14b56c13d7e262eb79'] = 'Inserisci il tuo codice negozio';
 $_MODULE['<{younitedpay}prestashop>settings-form_7cd0cdfa11e281511713f38cac80d5eb'] = 'Salva la tua configurazione per aggiornare questa sezione.';
@@ -310,6 +314,7 @@ $_MODULE['<{younitedpay}prestashop>hookpayment_341e336165b3763c14fbe1d0074ce921'
 $_MODULE['<{younitedpay}prestashop>hookpayment_6c6ab12ca682f9a307465bd75fe5c509'] = 'No disponible para este país (solo Francia para la dirección de facturación).';
 $_MODULE['<{younitedpay}prestashop>hookpayment_e26a8c233daa119eb95282b7ead8fb20'] = 'Pagate man mano con';
 $_MODULE['<{younitedpay}prestashop>hookadminorder_058a58bd36aafd429ee100a354dd4a9d'] = 'Rimborso su YounitedPay';
+$_MODULE['<{younitedpay}prestashop>hookadminorder_0bf22b9a0c66f0d4f9c8747fe5760062'] = 'Il rimborso è possibile solo dopo l\'attivazione del credito (consegna dell\'ordine). Per annullare l\'ordine, impostalo sullo stato Annullato.';
 $_MODULE['<{younitedpay}prestashop>commonhook_afb5a47d1504231a95cfca9e52a217f4'] = 'Per effettuare un rimborso con Younited Pay è necessario selezionare “Genera una nota di credito”.';
 $_MODULE['<{younitedpay}prestashop>commonhook_f473fb6d1cd3a547bad7d0bdecbf6656'] = 'Rimborso con Younited Pay';
 $_MODULE['<{younitedpay}prestashop>commonhook_b64441d52e55413e9445111e4179c0c2'] = 'Modulo Younited Pay - Attenzione - Nessun Codice Negozio selezionato - Configura il Codice Negozio per il Negozio N°';

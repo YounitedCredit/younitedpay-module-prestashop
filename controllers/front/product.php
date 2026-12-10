@@ -39,6 +39,10 @@ class YounitedpayProductModuleFrontController extends ModuleFrontController
 
         $product = new \Product($idProduct);
         $qty = (int) \Tools::getValue('qty', 1);
+        if (ProductService::isWidgetQuantityAllowed($qty) === false) {
+            // Every quantity is a new amount, so a new API call (SEC-06): no widget out of bounds
+            $this->endResponse(json_encode(['content' => '', 'number_offers' => 0]));
+        }
         $price = $product->getPrice(true, $idAttribute) * $qty;
 
         if (Tools::getValue('type') === 'cart') {

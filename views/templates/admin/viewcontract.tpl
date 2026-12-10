@@ -36,9 +36,14 @@
             {/if}
         </div>
         {if $update_reference_url != ''}
-            <a href="{$update_reference_url|escape:'htmlall':'UTF-8'}" style="margin-left:8px"; class="btn btn-default pull-right">
-                {l s='Update Order reference' mod='younitedpay'}
-            </a>
+            {* POST only, with a dedicated token: this action changes the payment at Younited (SEC-26) *}
+            <form method="post" action="{$update_reference_url|escape:'htmlall':'UTF-8'}" class="pull-right" style="margin-left:8px">
+                <input type="hidden" name="id_younitedpay_contract" value="{$id_younitedpay_contract|intval}" />
+                <input type="hidden" name="younited_reference_token" value="{$update_reference_token|escape:'htmlall':'UTF-8'}" />
+                <button type="submit" name="submitUpdateMerchantReference" value="1" class="btn btn-default">
+                    {l s='Update Order reference' mod='younitedpay'}
+                </button>
+            </form>
         {/if}
         <a href="{$contracts_url|escape:'htmlall':'UTF-8'}" class="btn btn-primary pull-right">{l s='Back' mod='younitedpay'}</a>
     </div>

@@ -269,10 +269,31 @@ function ypUpdatePaymentURL(dataset)
         $('form').each((index, form) => {
             const action = $(form).attr('action');
 
-            if (typeof action !== 'undefined' && action.includes(younitedpay.url_payment) !== false) {
+            if (typeof action !== 'undefined' && ypIsPaymentAction(action) === true) {
                 $(form).attr('action', link);
             }
         });
+    }
+}
+
+/**
+ * The form action is the payment link built by the server, which already carries maturity / type / down_payment:
+ * compare the target (path and module/controller parameters), not the whole URL
+ */
+function ypIsPaymentAction(action)
+{
+    try {
+        const target = new URL(action, window.location.origin);
+        const payment = new URL(younitedpay.url_payment, window.location.origin);
+        if (target.origin !== payment.origin || target.pathname !== payment.pathname) {
+            return false;
+        }
+
+        return ['fc', 'module', 'controller'].every(function (key) {
+            return target.searchParams.get(key) === payment.searchParams.get(key);
+        });
+    } catch (e) {
+        return false;
     }
 }
 

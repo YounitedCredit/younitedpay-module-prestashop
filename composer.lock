@@ -4,20 +4,20 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "45f3599d38e7a5dbad15b0a795178acd",
+    "content-hash": "cf4752143ec47210b7321d459215916b",
     "packages": [
         {
             "name": "202ecommerce/younitedpay-sdk",
-            "version": "3.4",
+            "version": "3.5.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/YounitedCredit/younitedpay-sdk-php.git",
-                "reference": "525852d20d2b7dd40dc0c5a81e75bfafa20e8169"
+                "reference": "654620a99cc65c8a1a2972887fa42b5b0e5c9dab"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/YounitedCredit/younitedpay-sdk-php/zipball/525852d20d2b7dd40dc0c5a81e75bfafa20e8169",
-                "reference": "525852d20d2b7dd40dc0c5a81e75bfafa20e8169",
+                "url": "https://api.github.com/repos/YounitedCredit/younitedpay-sdk-php/zipball/654620a99cc65c8a1a2972887fa42b5b0e5c9dab",
+                "reference": "654620a99cc65c8a1a2972887fa42b5b0e5c9dab",
                 "shasum": ""
             },
             "require": {
@@ -49,9 +49,9 @@
             "homepage": "https://docs.younited.com/",
             "support": {
                 "issues": "https://github.com/YounitedCredit/younitedpay-sdk-php/issues",
-                "source": "https://github.com/YounitedCredit/younitedpay-sdk-php/tree/3.4"
+                "source": "https://github.com/YounitedCredit/younitedpay-sdk-php/tree/3.5.1"
             },
-            "time": "2026-01-15T08:10:31+00:00"
+            "time": "2026-12-09T15:21:10+00:00"
         }
     ],
     "packages-dev": [
@@ -3987,12 +3987,12 @@
     ],
     "aliases": [],
     "minimum-stability": "stable",
-    "stability-flags": [],
+    "stability-flags": {},
     "prefer-stable": false,
     "prefer-lowest": false,
     "platform": {
         "php": ">=5.6.0"
     },
-    "platform-dev": [],
-    "plugin-api-version": "2.3.0"
+    "platform-dev": {},
+    "plugin-api-version": "2.9.0"
 }

@@ -76,6 +76,23 @@ class PaymentRepository
     }
 
     /**
+     * Id of the order of a cart, read without cache nor shop restriction (used under the cart lock)
+     *
+     * @param int $idCart
+     *
+     * @return int 0 when the cart has no order
+     */
+    public function getOrderIdByCart($idCart)
+    {
+        $query = new DbQuery();
+        $query->select('id_order')
+            ->from('orders')
+            ->where('id_cart = ' . (int) $idCart);
+
+        return (int) Db::getInstance()->getValue($query, false);
+    }
+
+    /**
      * Modify the entity to confirm contract on the YounitedContract table
      * Update the id Order linked to the cart concerned
      *
@@ -167,19 +184,23 @@ class PaymentRepository
     }
 
     /**
-     * Update the withdrawn amount asked by the SHop
+     * Add a refund asked by the shop to the withdrawn amount (total refunded so far)
      * Warning : not confirmed by WebHook at this time, the state don't move
      *
      * @param int $idOrder Id Of Order concerned for cancelation
+     * @param float $withdrawnAmount Amount of this refund
      *
      * @return bool Operation done / fail
      */
-    public function setWithdrawnAmount($idOrder, $withdrawnAmount)
+    public function addWithdrawnAmount($idOrder, $withdrawnAmount)
     {
         return Db::getInstance()->update(
             YounitedPayContract::$definition['table'],
             [
-                'withdrawn_amount' => (float) $withdrawnAmount,
+                'withdrawn_amount' => [
+                    'type' => 'sql',
+                    'value' => '`withdrawn_amount` + ' . (float) $withdrawnAmount,
+                ],
             ],
             'id_order = ' . (int) $idOrder
         );
@@ -198,7 +219,8 @@ class PaymentRepository
         return Db::getInstance()->update(
             YounitedPayContract::$definition['table'],
             [
-                'payment_id' => (float) $paymentId,
+                // An UUID is a string: pSQL, never a number cast (SEC-28)
+                'payment_id' => pSQL((string) $paymentId),
             ],
             'id_order = ' . (int) $idOrder
         );

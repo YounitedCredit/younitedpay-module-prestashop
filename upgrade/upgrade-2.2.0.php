@@ -45,7 +45,11 @@ function upgrade_module_2_2_0($module)
         $clientSecretProd = Configuration::get(Younitedpay::CLIENT_SECRET_PRODUCTION, null, null, $shopId, '');
         $shopCode = Configuration::get(Younitedpay::SHOP_CODE, null, null, $shopId, '');
         $shopCodeProd = Configuration::get(Younitedpay::SHOP_CODE_PRODUCTION, null, null, $shopId, '');
-        $webHookSecret = Configuration::get(Younitedpay::WEBHOOK_SECRET, null, null, $shopId, 'webhook_secret', '');
+        // No default value: an absent legacy secret must stay empty, never become a known literal (SEC-23)
+        $webHookSecret = Configuration::get(Younitedpay::WEBHOOK_SECRET, null, null, $shopId, '');
+        if (Younitedpay::isWebhookSecretUsable($webHookSecret) === false) {
+            $webHookSecret = '';
+        }
         $webHookSecretProd = Configuration::get(Younitedpay::WEBHOOK_SECRET_PRODUCTION, null, null, $shopId, '');
         $isProduction = Configuration::get(Younitedpay::PRODUCTION_MODE, null, null, $shopId, false);
 

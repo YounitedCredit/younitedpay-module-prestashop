@@ -52,7 +52,21 @@ class AdminYounitedpayProcessLoggerController extends AdminProcessLoggerControll
             'type' => 'bool',
         ];
 
-        $this->logPath = _PS_MODULE_DIR_ . $this->module->name . '/logs/';
+        $this->fields_options['processLogger']['fields'][Younitedpay::FULL_OFFERS_LOGS] = [
+            'title' => $this->module->l(
+                'Log full offers responses',
+                'AdminProcessLoggerController'
+            ),
+            'hint' => $this->module->l(
+                'For support only: writes every offers response in the log files (large files)',
+                'AdminProcessLoggerController'
+            ),
+            'validation' => 'isBool',
+            'cast' => 'intval',
+            'type' => 'bool',
+        ];
+
+        $this->logPath = ApiLogger::getLogDir();
     }
 
     public function initContent()
@@ -84,6 +98,7 @@ class AdminYounitedpayProcessLoggerController extends AdminProcessLoggerControll
             $this->saveItemIfSubmitted(ProcessLoggerExtension::QUIET_MODE, $idShop);
             $this->saveItemIfSubmitted(ProcessLoggerExtension::ERASING_DISABLED, $idShop);
             $this->saveItemIfSubmitted(ProcessLoggerExtension::ERASING_DAYSMAX, $idShop, false);
+            $this->saveItemIfSubmitted(Younitedpay::FULL_OFFERS_LOGS, $idShop);
 
             $this->confirmations[] = $this->module->l(
                 'Log parameters are successfully updated!',
@@ -125,7 +140,7 @@ class AdminYounitedpayProcessLoggerController extends AdminProcessLoggerControll
 
     private function showLogFiles()
     {
-        $aMonths = scandir($this->logPath);
+        $aMonths = is_dir($this->logPath) === true ? scandir($this->logPath) : [];
         $logsFilesFull = [];
         foreach ($aMonths as $aMonth) {
             if ($aMonth !== '.' && $aMonth !== '..') {
@@ -145,8 +160,10 @@ class AdminYounitedpayProcessLoggerController extends AdminProcessLoggerControll
 
         $fileName = Tools::getValue('display_file');
         if ($fileName !== false) {
-            $fileToDisplay = $this->logPath . $fileName;
-            if ($this->checkSecurityFile($fileName) === true) {
+            $fileToDisplay = ApiLogger::getReadableLogFile($fileName, $this->module->name);
+            if ($fileToDisplay === false) {
+                $this->context->controller->errors[] = $this->module->l('Invalid log file name.', 'AdminYounitedpayProcessLogger');
+            } else {
                 $this->context->smarty->assign([
                     'logfile_content' => Tools::file_get_contents($fileToDisplay),
                     'logfile_name' => $fileName,
@@ -178,31 +195,6 @@ class AdminYounitedpayProcessLoggerController extends AdminProcessLoggerControll
         }
 
         return $logsFiles;
-    }
-
-    private function checkSecurityFile($fileName)
-    {
-        if (strpos($fileName, '.log') === false) {
-            $this->context->controller->errors[] = $this->module->l(
-                'File extension other that log is forbidden.'
-            );
-
-            return false;
-        }
-
-        if (strpos($fileName, '../') !== false) {
-            $this->context->controller->errors[] = $this->module->l('Directory in log file is forbidden.');
-
-            return false;
-        }
-
-        if (file_exists($this->logPath . $fileName) === false) {
-            $this->context->controller->errors[] = $this->module->l('Log file do not exists.');
-
-            return false;
-        }
-
-        return true;
     }
 
     /**
