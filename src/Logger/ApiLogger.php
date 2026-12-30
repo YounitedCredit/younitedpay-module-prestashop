@@ -300,7 +300,8 @@ class ApiLogger
 
         if (substr($type, 0, 7) === 'Request') {
             /** @var \YounitedPaySDK\Request\AbstractRequest $data */
-            $logData = 'Request ' . ($data->getMethod() !== null ? $data->getMethod() : 'GET') . ' to ' . $data->getUri();
+            $method = (string) $data->getMethod();
+            $logData = 'Request ' . ($method !== '' ? $method : 'GET') . ' to ' . $data->getUri();
         }
         $this->logger->info($this->getClass($object) . ' - ' . $type . ' - Data: ' . $logData);
     }

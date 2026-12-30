@@ -94,7 +94,7 @@ class PaymentService
     /** @var string */
     public $countryCode;
 
-    /** @var string */
+    /** @var float|string Cart total, sent as a JSON number (the SDK setter documents a string) */
     public $totalAmount;
 
     /** @var string */

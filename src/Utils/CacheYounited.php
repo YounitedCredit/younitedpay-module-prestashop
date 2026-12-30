@@ -43,9 +43,9 @@ class CacheYounited extends CacheStorage
     // region Fields
 
     /**
-     * Expired in seconds
+     * Expired in seconds, null for no expiry
      *
-     * @var int
+     * @var int|null
      */
     protected $expiry = 3600; // 1h
 
