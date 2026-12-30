@@ -160,7 +160,7 @@ class YounitedpayNotificationModuleFrontController extends ModuleFrontController
             $this->endResponse('200 - Error with the cart on webhook');
         }
 
-        $this->paymentId = $webhookNotification->getData()->getPaymentId() !== null ? $webhookNotification->getData()->getPaymentId() : '';
+        $this->paymentId = (string) $webhookNotification->getData()->getPaymentId();
 
         switch ($webhookNotification->getType()) {
             case self::EVENT_TYPE_PAYMENT_UPDATED:
@@ -248,6 +248,9 @@ class YounitedpayNotificationModuleFrontController extends ModuleFrontController
 
         $this->loggerService->addLogLimited('Webhook refused: ' . json_encode($reasons), '[younitedpay notification]', 'notification', $this);
         $this->endResponse('401 - Unauthorized', false, 401);
+
+        // endResponse() ends the request: fail closed if it ever returns
+        throw new \LogicException('Webhook not authenticated');
     }
 
     /**

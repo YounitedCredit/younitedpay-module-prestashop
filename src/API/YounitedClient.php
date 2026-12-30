@@ -95,9 +95,9 @@ class YounitedClient
      */
     private function getModuleVersion()
     {
-        $version = (new Younitedpay())->version;
+        $version = (string) (new Younitedpay())->version;
 
-        return $version !== null ? $version : 'unknown';
+        return $version !== '' ? $version : 'unknown';
     }
 
     public function isCrendentialsSet()

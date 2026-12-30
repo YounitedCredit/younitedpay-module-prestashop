@@ -58,7 +58,11 @@ class CommonHook extends AbstractHook
         }
 
         foreach (Shop::getShops() as $oneShop) {
-            $idShop = $oneShop['id_shop'];
+            $idShop = (int) $oneShop['id_shop'];
+            if ($this->isModuleEnabledForShop($idShop) === false) {
+                continue;
+            }
+            $hasCredentials = false;
             $shopCodeNotSet = true;
             $countriesWithoutSecret = [];
             foreach (Younitedpay::AVAILABLE_COUNTRIES as $country) {
@@ -67,6 +71,7 @@ class CommonHook extends AbstractHook
                 if ($client->isCrendentialsSet() === false) {
                     continue;
                 }
+                $hasCredentials = true;
 
                 $isProductionMode = (bool) Configuration::get(Younitedpay::PRODUCTION_MODE . '_' . $country, null, null, $idShop);
                 $shopCode = Configuration::get(Younitedpay::SHOP_CODE . '_' . $country, null, null, $idShop);
@@ -86,7 +91,7 @@ class CommonHook extends AbstractHook
                     $countriesWithoutSecret[] = $country;
                 }
             }
-            if ($shopCodeNotSet === true) {
+            if ($hasCredentials === true && $shopCodeNotSet === true) {
                 $controller->warnings[] = $this->l('Younited Pay Module - Warning - No shop code selected - Please configure your Shop code for Shop N°') . $idShop;
             }
             if (empty($countriesWithoutSecret) === false) {
@@ -97,6 +102,24 @@ class CommonHook extends AbstractHook
                 );
             }
         }
+    }
+
+    /**
+     * The module can be disabled on some shops of a multistore: no configuration warning for them.
+     *
+     * @param int $idShop
+     *
+     * @return bool
+     */
+    private function isModuleEnabledForShop($idShop)
+    {
+        $query = new \DbQuery();
+        $query->select('1');
+        $query->from('module_shop');
+        $query->where('id_module = ' . (int) $this->module->id);
+        $query->where('id_shop = ' . (int) $idShop);
+
+        return (bool) \Db::getInstance()->getValue($query);
     }
 
     public function actionFrontControllerSetMedia($params)
